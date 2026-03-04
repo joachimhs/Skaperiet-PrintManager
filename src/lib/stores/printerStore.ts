@@ -63,6 +63,7 @@ export async function updatePrinters() {
                 currentPrinter.temperature = printer.temperature;
                 currentPrinter.state = printer.state;
                 currentPrinter.printStatus = printer.printStatus;
+                currentPrinter.error = printer.error;
             }
 
             console.log('updates printer', currentPrinters);

@@ -4,7 +4,6 @@ services:
   skaperiet-printmanager:
     build:
       context: .
-      target: production
     container_name: skaperiet-printmanager
     env_file:
       - .env

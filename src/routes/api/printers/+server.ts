@@ -91,6 +91,23 @@ export const GET: RequestHandler = async () => {
             return {
                 printer,
                 ip: printerIP.replace('http://', ''),
+                temperature: {
+                    bed: { actual: 0, target: 0 },
+                    tool0: { actual: 0, target: 0 }
+                },
+                state: {
+                    text: 'Offline',
+                    flags: {
+                        operational: false,
+                        paused: false,
+                        printing: false,
+                        cancelling: false,
+                        pausing: false,
+                        error: true,
+                        ready: false,
+                        closedOrError: true
+                    }
+                },
                 error: 'Could not fetch data'
             };
         }
