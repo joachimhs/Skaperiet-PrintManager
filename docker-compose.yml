@@ -15,8 +15,16 @@ services:
       - ./profiles:/app/profiles
       - ./uploads:/app/uploads
       - ./data:/app/data
-      - .:/app                # Mount the app directory
-      - /app/node_modules      # Mask node_modules to keep dependencies
     environment:
-      - .env
-      - NODE_ENV=development
+      - NODE_ENV=production
+
+  nginx-1:
+    image: nginx:${NGINX_VERSION}
+    container_name: nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ../nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../nginx/ssl:/app/nginx:ro
+    restart: unless-stopped
