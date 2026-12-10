@@ -34,14 +34,43 @@ export const INFILL_PATTERNS: InfillPatternOption[] = [
     { id: 'zigzag', label: 'Sikksakk (Zigzag)', hint: 'Sammenhengende raskt fyll' },
 ];
 
+export type PrimeMode = 'line' | 'skirt';
+
 export interface SliceOverrides {
     layerHeightMm: number;
     infillPercent: number;
     infillPattern: string;
+    primeMode: PrimeMode;
     supports: boolean;
     brim: boolean;
     slowFirstLayer: boolean;
     strongWalls: boolean;
+}
+
+/**
+ * Fjerner Neptune 4 sin purge-linje langs venstre kant fra start-G-koden
+ * når brukeren i stedet velger «Runde rundt figuren» (skirt).
+ */
+export function stripPurgeLineFromStartGcode(startGcode: string): string {
+    if (!startGcode) return '';
+    return startGcode
+        .split('\n')
+        .filter((line) => {
+            const lower = line.toLowerCase();
+            if (
+                lower.includes('draw the first line') ||
+                lower.includes('draw the second line') ||
+                lower.includes('move to start position') ||
+                lower.includes('move to side a little')
+            ) {
+                return false;
+            }
+            if (/^\s*g1\s+x3\.[14]\s+y(20|80)/i.test(line)) {
+                return false;
+            }
+            return true;
+        })
+        .join('\n');
 }
 
 export interface SlicedLayer {
@@ -165,6 +194,12 @@ export async function sliceInBrowser(
     const client = await getSlicerClient();
 
     const baseWallLoops = Math.max(1, Number(profile.params.wall_loops ?? 3));
+    const baseStartGcode =
+        typeof profile.params.machine_start_gcode === 'string'
+            ? profile.params.machine_start_gcode
+            : '';
+    const useSkirt = overrides.primeMode === 'skirt';
+
     const params: Record<string, unknown> = {
         first_layer_height: 0.28,
         line_width: 0.45,
@@ -174,6 +209,16 @@ export async function sliceInBrowser(
         layer_height: overrides.layerHeightMm,
         infill_density: Math.max(0, Math.min(1, overrides.infillPercent / 100)),
         sparse_infill_pattern: overrides.infillPattern || 'honeycomb',
+        skirt_loops: useSkirt ? 1 : 0,
+        skirt_distance: 5,
+        skirt_height: 1,
+        ...(baseStartGcode
+            ? {
+                  machine_start_gcode: useSkirt
+                      ? stripPurgeLineFromStartGcode(baseStartGcode)
+                      : baseStartGcode,
+              }
+            : {}),
         enable_support: overrides.supports,
         brim_width: overrides.brim ? Math.max(6, Number(profile.params.brim_width ?? 0) || 6) : 0,
         wall_loops: overrides.strongWalls ? Math.max(4, baseWallLoops + 1) : baseWallLoops,

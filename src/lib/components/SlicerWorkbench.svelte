@@ -11,6 +11,7 @@
         cancelBrowserSlice,
         formatPrintTime,
         INFILL_PATTERNS,
+        type PrimeMode,
         type SlicerProfile,
         type SliceOutcome,
         type PreparedStl,
@@ -28,6 +29,7 @@
     let layerHeightMm = 0.2;
     let infillPercent = 10;
     let infillPattern = 'honeycomb';
+    let primeMode: PrimeMode = 'line';
     let supports = false;
     let brim = false;
     let slowFirstLayer = true;
@@ -57,6 +59,7 @@
 
     let visibleLayer = 1;
     let singleLayerOnly = false;
+    let showTravel = false;
 
     let sending = false;
     let sendFeedback: { ok: boolean; text: string } | null = null;
@@ -87,19 +90,21 @@
     let plateMat: THREE.MeshBasicMaterial | null = null;
     let lightGrid: THREE.GridHelper | null = null;
     let darkGrid: THREE.GridHelper | null = null;
-    let layerLines: THREE.LineSegments[] = [];
+    let layerLines: Array<THREE.LineSegments | null> = [];
+    let layerTravelLines: Array<THREE.LineSegments | null> = [];
     let rafId: number | null = null;
     let resizeObs: ResizeObserver | null = null;
 
-    // Høykontrast rolle-farger mot mørk bakgrunn i slicet visning:
+    // Høykontrast rolle-farger mot mørk bakgrunn (three-slicer koding: 0 = travel, 1 = vegger, 2 = infill, 3 = topp/bunn, 4 = skirt/brim, 5 = støtte):
     const ROLE_COLORS: Record<number, [number, number, number]> = {
-        0: [1.0, 0.48, 0.16],  // ytre vegg (sterk oransje)
-        1: [0.22, 0.74, 0.97], // indre vegg (klar cyan/blå)
+        1: [1.0, 0.48, 0.16],  // vegger (sterk oransje)
         2: [0.29, 0.87, 0.50], // infill (klar grønn)
         3: [0.98, 0.80, 0.08], // topp/bunn (sterk gul)
-        4: [0.75, 0.52, 0.99], // støtte (lys lilla)
+        4: [0.22, 0.74, 0.97], // skirt / brim (klar cyan/blå)
+        5: [0.75, 0.52, 0.99], // støtte (lys lilla)
     };
-    const DEFAULT_COLOR: [number, number, number] = [0.22, 0.74, 0.97];
+    const DEFAULT_COLOR: [number, number, number] = [0.38, 0.65, 0.98];
+    const TRAVEL_COLOR: [number, number, number] = [0.58, 0.64, 0.72];
 
     function initViewer() {
         if (!canvasHost || renderer) return;
@@ -119,7 +124,12 @@
         camera.position.set(140, 120, 150);
 
         renderer = created;
-        renderer.setSize(w, h);
+        renderer.domElement.style.position = 'absolute';
+        renderer.domElement.style.inset = '0';
+        renderer.domElement.style.width = '100%';
+        renderer.domElement.style.height = '100%';
+        renderer.domElement.style.display = 'block';
+        renderer.setSize(w, h, false);
         canvasHost.appendChild(renderer.domElement);
 
         controls = new OrbitControls(camera, renderer.domElement);
@@ -158,13 +168,18 @@
         scene.add(modelGroup);
         scene.add(layersGroup);
 
+        let lastW = w;
+        let lastH = h;
         resizeObs = new ResizeObserver(() => {
             if (!canvasHost || !renderer || !camera) return;
             const nw = Math.max(canvasHost.clientWidth, 200);
-            const nh = Math.max(canvasHost.clientHeight, 240);
+            const nh = Math.max(canvasHost.clientHeight, 200);
+            if (nw === lastW && nh === lastH) return;
+            lastW = nw;
+            lastH = nh;
             camera.aspect = nw / nh;
             camera.updateProjectionMatrix();
-            renderer.setSize(nw, nh);
+            renderer.setSize(nw, nh, false);
         });
         resizeObs.observe(canvasHost);
 
@@ -219,44 +234,80 @@
     function renderSlicedLayers(outcome: SliceOutcome, shouldFrame = false) {
         disposeGroup(layersGroup);
         layerLines = [];
+        layerTravelLines = [];
         if (!layersGroup) return;
 
         const box = new THREE.Box3();
         for (const layer of outcome.layers) {
             const paths = layer.paths;
-            if (!paths || paths.length < 8) continue;
-            const verts = Math.floor(paths.length / 4);
-            const segVerts = verts - (verts % 2);
-            if (segVerts < 2) continue;
+            if (!paths || paths.length < 8) {
+                layerLines.push(null);
+                layerTravelLines.push(null);
+                continue;
+            }
+            const segCount = Math.floor(paths.length / 8);
+            const printPos: number[] = [];
+            const printCol: number[] = [];
+            const travelPos: number[] = [];
+            const travelCol: number[] = [];
 
-            const positions = new Float32Array(segVerts * 3);
-            const colors = new Float32Array(segVerts * 3);
-            for (let i = 0; i < segVerts; i++) {
-                const px = paths[i * 4];
-                const py = paths[i * 4 + 1];
-                const pz = paths[i * 4 + 2];
-                const role = Math.floor(paths[i * 4 + 3]) & 15;
-                const [r, g, b] = ROLE_COLORS[role] ?? DEFAULT_COLOR;
-                positions[i * 3] = px;
-                positions[i * 3 + 1] = pz;
-                positions[i * 3 + 2] = -py;
-                colors[i * 3] = r;
-                colors[i * 3 + 1] = g;
-                colors[i * 3 + 2] = b;
-                box.expandByPoint(new THREE.Vector3(px, pz, -py));
+            for (let s = 0; s < segCount; s++) {
+                const base = s * 8;
+                const x0 = paths[base];
+                const y0 = paths[base + 1];
+                const z0 = paths[base + 2];
+                const role = Math.floor(paths[base + 3]) & 15;
+                const x1 = paths[base + 4];
+                const y1 = paths[base + 5];
+                const z1 = paths[base + 6];
+
+                if (role === 0) {
+                    travelPos.push(x0, z0, -y0, x1, z1, -y1);
+                    travelCol.push(
+                        TRAVEL_COLOR[0], TRAVEL_COLOR[1], TRAVEL_COLOR[2],
+                        TRAVEL_COLOR[0], TRAVEL_COLOR[1], TRAVEL_COLOR[2],
+                    );
+                } else {
+                    const [r, g, b] = ROLE_COLORS[role] ?? DEFAULT_COLOR;
+                    printPos.push(x0, z0, -y0, x1, z1, -y1);
+                    printCol.push(r, g, b, r, g, b);
+                    box.expandByPoint(new THREE.Vector3(x0, z0, -y0));
+                    box.expandByPoint(new THREE.Vector3(x1, z1, -y1));
+                }
             }
 
-            const geom = new THREE.BufferGeometry();
-            geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-            geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-            const mat = new THREE.LineBasicMaterial({
-                vertexColors: true,
-                transparent: true,
-                opacity: 1,
-            });
-            const lines = new THREE.LineSegments(geom, mat);
-            layersGroup.add(lines);
-            layerLines.push(lines);
+            if (printPos.length >= 6) {
+                const geom = new THREE.BufferGeometry();
+                geom.setAttribute('position', new THREE.Float32BufferAttribute(printPos, 3));
+                geom.setAttribute('color', new THREE.Float32BufferAttribute(printCol, 3));
+                const mat = new THREE.LineBasicMaterial({
+                    vertexColors: true,
+                    transparent: true,
+                    opacity: 1,
+                });
+                const lines = new THREE.LineSegments(geom, mat);
+                layersGroup.add(lines);
+                layerLines.push(lines);
+            } else {
+                layerLines.push(null);
+            }
+
+            if (travelPos.length >= 6) {
+                const geom = new THREE.BufferGeometry();
+                geom.setAttribute('position', new THREE.Float32BufferAttribute(travelPos, 3));
+                geom.setAttribute('color', new THREE.Float32BufferAttribute(travelCol, 3));
+                const mat = new THREE.LineBasicMaterial({
+                    vertexColors: true,
+                    transparent: true,
+                    opacity: 0.5,
+                });
+                const tLines = new THREE.LineSegments(geom, mat);
+                tLines.visible = false;
+                layersGroup.add(tLines);
+                layerTravelLines.push(tLines);
+            } else {
+                layerTravelLines.push(null);
+            }
         }
 
         if (shouldFrame && !box.isEmpty()) {
@@ -278,12 +329,20 @@
     $: {
         const cap = visibleLayer;
         const onlyOne = singleLayerOnly;
+        const travelOn = showTravel;
         for (let i = 0; i < layerLines.length; i++) {
-            const line = layerLines[i];
             const isTop = i === cap - 1;
-            line.visible = onlyOne ? isTop : i < cap;
-            const mat = line.material as THREE.LineBasicMaterial;
-            mat.opacity = isTop || onlyOne ? 1.0 : 0.45;
+            const visible = onlyOne ? isTop : i < cap;
+            const line = layerLines[i];
+            if (line) {
+                line.visible = visible;
+                (line.material as THREE.LineBasicMaterial).opacity = isTop || onlyOne ? 1.0 : 0.45;
+            }
+            const tLine = layerTravelLines[i];
+            if (tLine) {
+                tLine.visible = visible && travelOn;
+                (tLine.material as THREE.LineBasicMaterial).opacity = isTop || onlyOne ? 0.65 : 0.18;
+            }
         }
     }
 
@@ -393,6 +452,7 @@
                     layerHeightMm,
                     infillPercent,
                     infillPattern,
+                    primeMode,
                     supports,
                     brim,
                     slowFirstLayer,
@@ -667,17 +727,26 @@
                                     ({sliceResult.layers[visibleLayer - 1].z.toFixed(2)} mm)
                                 {/if}
                             </span>
-                            <label class="single-toggle">
-                                <input type="checkbox" bind:checked={singleLayerOnly} />
-                                Vis kun dette laget
-                            </label>
+                            <div class="layer-toggles">
+                                <label class="single-toggle">
+                                    <input type="checkbox" bind:checked={singleLayerOnly} />
+                                    Kun dette laget
+                                </label>
+                                <label class="single-toggle">
+                                    <input type="checkbox" bind:checked={showTravel} />
+                                    Vis forflytning (uten print)
+                                </label>
+                            </div>
                         </div>
                         <div class="legend">
-                            <span><i class="dot wall-out"></i> Ytre vegg</span>
-                            <span><i class="dot wall-in"></i> Indre vegg</span>
+                            <span><i class="dot wall-out"></i> Vegger</span>
                             <span><i class="dot infill"></i> Fyll</span>
                             <span><i class="dot top"></i> Topp/bunn</span>
+                            <span><i class="dot wall-in"></i> Brim/runde</span>
                             <span><i class="dot support"></i> Støtte</span>
+                            {#if showTravel}
+                                <span><i class="dot travel"></i> Forflytning</span>
+                            {/if}
                         </div>
                     </div>
                 {/if}
@@ -809,6 +878,32 @@
                     {#if activeInfillPattern?.hint}
                         <p class="hint">{activeInfillPattern.hint}</p>
                     {/if}
+                </div>
+
+                <div class="field">
+                    <span class="field-label">Oppstart (klargjøring av dyse)</span>
+                    <div class="pill-group two-col">
+                        <button
+                            type="button"
+                            class:active={primeMode === 'line'}
+                            on:click={() => {
+                                primeMode = 'line';
+                                markDirty();
+                            }}
+                        >
+                            Linje langs siden
+                        </button>
+                        <button
+                            type="button"
+                            class:active={primeMode === 'skirt'}
+                            on:click={() => {
+                                primeMode = 'skirt';
+                                markDirty();
+                            }}
+                        >
+                            Runde rundt figuren
+                        </button>
+                    </div>
                 </div>
 
                 <div class="toggles-box">
@@ -1137,7 +1232,14 @@
     .canvas-wrap {
         position: relative;
         flex: 1;
-        min-height: 200px;
+        min-height: 240px;
+        overflow: hidden;
+    }
+    @media (max-width: 900px) {
+        .canvas-wrap {
+            flex: none;
+            height: 360px;
+        }
     }
     .canvas-overlay {
         position: absolute;
@@ -1199,10 +1301,16 @@
         font-size: 13px;
         color: #334155;
     }
+    .layer-toggles {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px;
+    }
     .single-toggle {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         font-weight: 600;
         cursor: pointer;
     }
@@ -1229,6 +1337,7 @@
     .dot.infill { background: #4ade80; }
     .dot.top { background: #facc15; }
     .dot.support { background: #c084fc; }
+    .dot.travel { background: #94a3b8; }
 
     .controls-col {
         padding: 10px 12px;
@@ -1304,6 +1413,9 @@
         display: grid;
         grid-template-columns: repeat(3, 1fr);
         gap: 5px;
+    }
+    .pill-group.two-col {
+        grid-template-columns: repeat(2, 1fr);
     }
     .pill-group button {
         padding: 5px 4px;
