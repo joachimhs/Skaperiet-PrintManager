@@ -9,6 +9,7 @@
         sliceInBrowser,
         cancelBrowserSlice,
         formatPrintTime,
+        INFILL_PATTERNS,
         type SlicerProfile,
         type SliceOutcome,
         type PreparedStl,
@@ -25,10 +26,14 @@
     let scalePercent = 100;
     let layerHeightMm = 0.2;
     let infillPercent = 15;
+    let infillPattern = 'grid';
     let supports = false;
     let brim = false;
     let slowFirstLayer = true;
     let strongWalls = false;
+
+    $: activeInfillPattern =
+        INFILL_PATTERNS.find((p) => p.id === infillPattern) ?? INFILL_PATTERNS[0];
 
     // ── Fil- og slicing-tilstand ─────────────────────────────────────────────
     let fileInput: HTMLInputElement;
@@ -54,6 +59,9 @@
     let sending = false;
     let sendFeedback: { ok: boolean; text: string } | null = null;
 
+    $: availablePrinters = [...$printers]
+        .filter((p) => p.state?.text === 'Operational')
+        .sort((a, b) => (a.number ?? 999) - (b.number ?? 999));
     $: selectedPrinter = $printers.find((p) => p.printer === selectedPrinterName) ?? null;
     $: canStartPrint = Boolean(
         sliceResult &&
@@ -257,6 +265,13 @@
         if (sliceResult) sliceDirty = true;
     }
 
+    function handleInfillNumberInput(e: Event) {
+        const raw = Number((e.currentTarget as HTMLInputElement).value);
+        if (!Number.isFinite(raw)) return;
+        infillPercent = Math.max(0, Math.min(100, Math.round(raw)));
+        markDirty();
+    }
+
     function markDirty() {
         if (sliceResult) sliceDirty = true;
     }
@@ -339,6 +354,7 @@
                 {
                     layerHeightMm,
                     infillPercent,
+                    infillPattern,
                     supports,
                     brim,
                     slowFirstLayer,
@@ -709,7 +725,23 @@
                 </div>
 
                 <div class="field">
-                    <label for="pm-infill">Fyllgrad: <strong>{infillPercent}%</strong></label>
+                    <div class="label-row">
+                        <label for="pm-infill">Fyllgrad</label>
+                        <div class="number-input-wrap">
+                            <input
+                                id="pm-infill-num"
+                                type="number"
+                                min="0"
+                                max="100"
+                                step="1"
+                                value={infillPercent}
+                                on:input={handleInfillNumberInput}
+                                on:blur={handleInfillNumberInput}
+                                aria-label="Fyllgrad i prosent"
+                            />
+                            <span>%</span>
+                        </div>
+                    </div>
                     <input
                         id="pm-infill"
                         type="range"
@@ -719,6 +751,22 @@
                         bind:value={infillPercent}
                         on:input={markDirty}
                     />
+                </div>
+
+                <div class="field">
+                    <label for="pm-infill-pattern">Fyllmønster</label>
+                    <select
+                        id="pm-infill-pattern"
+                        bind:value={infillPattern}
+                        on:change={markDirty}
+                    >
+                        {#each INFILL_PATTERNS as pat (pat.id)}
+                            <option value={pat.id}>{pat.label}</option>
+                        {/each}
+                    </select>
+                    {#if activeInfillPattern?.hint}
+                        <p class="hint">{activeInfillPattern.hint}</p>
+                    {/if}
                 </div>
 
                 <div class="toggles-box">
@@ -794,6 +842,28 @@
                         </div>
                     </div>
 
+                    <div class="field">
+                        <label for="pm-printer-select">Velg ledig skriver</label>
+                        {#if availablePrinters.length > 0}
+                            <select
+                                id="pm-printer-select"
+                                bind:value={selectedPrinterName}
+                                on:change={() => (sendFeedback = null)}
+                            >
+                                {#if !selectedPrinter || selectedPrinter.state?.text !== 'Operational'}
+                                    <option value="">Velg en ledig skriver …</option>
+                                {/if}
+                                {#each availablePrinters as p (p.printer)}
+                                    <option value={p.printer}>
+                                        #{p.number} — {p.printer} ({p.printerType})
+                                    </option>
+                                {/each}
+                            </select>
+                        {:else}
+                            <p class="hint">Ingen ledige skrivere akkurat nå.</p>
+                        {/if}
+                    </div>
+
                     <p class="color-note">
                         <strong>Husk fargen:</strong> sjekk at riktig plast står i skriveren før du starter.
                     </p>
@@ -809,7 +879,7 @@
                         {:else if selectedPrinter && selectedPrinter.state?.text === 'Operational'}
                             ▶ Start utskrift på #{selectedPrinter.number} ({selectedPrinter.printer})
                         {:else}
-                            Velg en ledig (grønn) skriver øverst
+                            Velg en ledig skriver ovenfor
                         {/if}
                     </button>
 
@@ -1138,6 +1208,29 @@
         font-size: 12px;
         font-weight: 700;
         cursor: pointer;
+    }
+    .number-input-wrap {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 13px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+    .number-input-wrap input[type='number'] {
+        width: 58px;
+        padding: 3px 6px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        font-size: 13px;
+        font-weight: 600;
+        text-align: right;
+        color: #0f172a;
+        background: #ffffff;
+    }
+    .number-input-wrap input[type='number']:focus {
+        outline: 2px solid rgba(32, 119, 112, 0.25);
+        border-color: #207770;
     }
     .field select {
         padding: 8px 10px;

@@ -41,62 +41,67 @@ const sliceSTL = (file : string, profile: string, scale: number = 1.0): Promise<
     });
 };
 
-// Upload G-code to printer
-export const uploadAndStartPrint = (printer: Pick<Printer, 'printer' | 'ip'>, gcodefileName: string): Promise<boolean> => {
-    console.log(`Uploading and starting print on ${printer.printer} ip: ${printer.ip}`)
+export interface UploadPrintResult {
+    ok: boolean;
+    error?: string;
+}
 
-    let url = `${printer.ip}/api/files/local`;
-    if (!url.startsWith("http")) {
-        url = `http://${url}`;
-    }
+function resolveUploadsDir(): string {
+    if (fs.existsSync('/app/uploads')) return '/app/uploads';
+    const local = path.resolve(process.cwd(), 'uploads');
+    if (!fs.existsSync(local)) fs.mkdirSync(local, { recursive: true });
+    return local;
+}
 
-    const command = `curl -X POST -H "Content-Type: multipart/form-data" -F "file=@/app/uploads/${gcodefileName}" -F "select=true" -F "print=true" ${url}`;
-    console.log(`Executing: ${command}`);
+// Upload G-code to printer via native fetch + FormData (no curl dependency)
+export const uploadAndStartPrintDetailed = async (
+    printer: Pick<Printer, 'printer' | 'ip'>,
+    gcodefileName: string,
+): Promise<UploadPrintResult> => {
+    console.log(`Uploading and starting print on ${printer.printer} ip: ${printer.ip}`);
 
-    return new Promise((resolve) => {
-        exec(command, (error, stdout, stderr) => {
-            if (error) {
-                console.error(`Upload and print error: ${error.message}`);
-                resolve(false);
-                return;
-            }
-            if (stderr) {
-                console.error(`Upload and print stderr: ${stderr}`);
-            }
-            console.log(`Upload and print stdout: ${stdout}`);
-            resolve(true);
-        });
-    });
-
-    /*const fileStream = fs.createReadStream('/app/uploads/' + gcodefileName);
-
-    const form : FormData = new FormData();
-    form.append('file', fileStream);
-    form.append('select', 'true');  // Automatically select the file after upload
-    form.append('print', 'true');   // Start the print immediately after selecting
-
-    console.log(form);
+    const baseIp = printer.ip.trim().replace(/\/+$/, '');
+    const url = `${baseIp.startsWith('http') ? baseIp : `http://${baseIp}`}/api/files/local`;
+    const filePath = path.join(resolveUploadsDir(), path.basename(gcodefileName));
 
     try {
-        // Upload the G-code file and start the print
-        console.log(`Uploading ${gcodefileName} to ${printer.printer} on ip ${printer.ip} to ${url}`);
-        const uploadResponse = await fetch(url, {
+        const fileBuffer = await fs.promises.readFile(filePath);
+        const form = new FormData();
+        form.append(
+            'file',
+            new Blob([fileBuffer], { type: 'application/octet-stream' }),
+            path.basename(gcodefileName),
+        );
+        form.append('select', 'true');
+        form.append('print', 'true');
+
+        console.log(`POST ${url} (${path.basename(gcodefileName)}, ${fileBuffer.byteLength} bytes)`);
+        const response = await fetch(url, {
             method: 'POST',
             body: form,
-            headers: {
-                "Content-Type": "multipart/form-data"
-            }
+            signal: AbortSignal.timeout(30_000),
         });
 
-        if (!uploadResponse.ok) {
-            console.log(uploadResponse);
-            throw new Error(`Failed to upload and start print: ${uploadResponse.statusText}`);
+        const bodyText = await response.text().catch(() => '');
+        if (!response.ok) {
+            const detail = `HTTP ${response.status} ${response.statusText}${bodyText ? `: ${bodyText.slice(0, 200)}` : ''}`;
+            console.error(`Upload and print failed for ${printer.printer} (${url}): ${detail}`);
+            return { ok: false, error: detail };
         }
 
-        console.log(`File uploaded and print started: ${gcodefileName}`);
-        return uploadResponse;
-    } catch (error) {
-        console.error(`Upload and print error: ${error.message}`);
-        throw error;
-    }*/
+        console.log(`File uploaded and print started on ${printer.printer}: ${gcodefileName}`);
+        return { ok: true };
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`Upload and print error for ${printer.printer} (${url}): ${message}`);
+        return { ok: false, error: message };
+    }
+};
+
+export const uploadAndStartPrint = async (
+    printer: Pick<Printer, 'printer' | 'ip'>,
+    gcodefileName: string,
+): Promise<boolean> => {
+    const result = await uploadAndStartPrintDetailed(printer, gcodefileName);
+    return result.ok;
 };

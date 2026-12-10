@@ -2,7 +2,7 @@ import type { RequestHandler } from './$types';
 import fs from 'fs';
 import path from 'path';
 import { getPrinters } from '$lib/server/printerStorage';
-import { uploadAndStartPrint } from '$lib/PrinterCommunicator';
+import { uploadAndStartPrintDetailed } from '$lib/PrinterCommunicator';
 import { sanitizeFilename } from '$lib/sanitizeFilename';
 
 function resolveUploadsDir(): string {
@@ -61,16 +61,16 @@ export const POST: RequestHandler = async ({ request }) => {
     }
 
     try {
-        const ok = await uploadAndStartPrint(printer, gcodeFilename);
+        const result = await uploadAndStartPrintDetailed(printer, gcodeFilename);
         return new Response(
             JSON.stringify({
-                success: ok,
+                success: result.ok,
                 filename: gcodeFilename,
-                message: ok
+                message: result.ok
                     ? `Utskriften er sendt til ${printer.printer}!`
-                    : `Kunne ikke sende G-kode til ${printer.printer}.`,
+                    : `Kunne ikke sende G-kode til ${printer.printer}${result.error ? ` (${result.error})` : ''}.`,
             }),
-            { status: ok ? 200 : 502, headers: { 'Content-Type': 'application/json' } },
+            { status: result.ok ? 200 : 502, headers: { 'Content-Type': 'application/json' } },
         );
     } catch (error) {
         console.error('print-gcode failed:', error);

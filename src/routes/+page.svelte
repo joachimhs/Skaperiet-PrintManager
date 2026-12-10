@@ -64,7 +64,7 @@
     <div class="page-content">
         <PrinterSummary />
         <PrinterStatusBar bind:selectedPrinterName />
-        <SlicerWorkbench {selectedPrinterName} />
+        <SlicerWorkbench bind:selectedPrinterName />
     </div>
 </main>
 
