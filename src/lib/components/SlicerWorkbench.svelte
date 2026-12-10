@@ -1,0 +1,1296 @@
+<script lang="ts">
+    import { onMount, onDestroy, tick } from 'svelte';
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+    import { saveAs } from 'file-saver';
+    import { printers, uploadedFiles, fetchUploadedFiles } from '$lib/stores/printerStore';
+    import {
+        prepareStlBuffer,
+        sliceInBrowser,
+        cancelBrowserSlice,
+        formatPrintTime,
+        type SlicerProfile,
+        type SliceOutcome,
+        type PreparedStl,
+    } from '$lib/browserSlicer';
+
+    export let selectedPrinterName: string = '';
+
+    // ── Profiler hentet fra /api/slicer-profiles ─────────────────────────────
+    let profiles: SlicerProfile[] = [];
+    let selectedProfileId = '';
+    $: selectedProfile = profiles.find((p) => p.id === selectedProfileId) ?? profiles[0] ?? null;
+
+    // ── Enkle overstyringer ──────────────────────────────────────────────────
+    let scalePercent = 100;
+    let layerHeightMm = 0.2;
+    let infillPercent = 15;
+    let supports = false;
+    let brim = false;
+    let slowFirstLayer = true;
+    let strongWalls = false;
+
+    // ── Fil- og slicing-tilstand ─────────────────────────────────────────────
+    let fileInput: HTMLInputElement;
+    let dragActive = false;
+    let showPreviousPicker = false;
+    let previousFilter = '';
+
+    let fileName = '';
+    let rawStlBuffer: ArrayBuffer | null = null;
+    let prepared: PreparedStl | null = null;
+
+    let viewMode: 'model' | 'sliced' = 'model';
+    let slicing = false;
+    let slicePhase: 'load' | 'slice' = 'slice';
+    let progressPct = 0;
+    let sliceResult: SliceOutcome | null = null;
+    let sliceDirty = false;
+    let sliceError = '';
+
+    let visibleLayer = 1;
+    let singleLayerOnly = false;
+
+    let sending = false;
+    let sendFeedback: { ok: boolean; text: string } | null = null;
+
+    $: selectedPrinter = $printers.find((p) => p.printer === selectedPrinterName) ?? null;
+    $: canStartPrint = Boolean(
+        sliceResult &&
+            !slicing &&
+            !sending &&
+            selectedPrinter &&
+            selectedPrinter.state?.text === 'Operational',
+    );
+    $: filteredUploaded = $uploadedFiles.filter((f) =>
+        f.name.toLowerCase().includes(previousFilter.toLowerCase()),
+    );
+
+    // ── Three.js 3D-visning (både STL-modell og slicede lag) ─────────────────
+    let canvasHost: HTMLDivElement;
+    let renderer: THREE.WebGLRenderer | null = null;
+    let scene: THREE.Scene | null = null;
+    let camera: THREE.PerspectiveCamera | null = null;
+    let controls: OrbitControls | null = null;
+    let modelGroup: THREE.Group | null = null;
+    let layersGroup: THREE.Group | null = null;
+    let layerLines: THREE.LineSegments[] = [];
+    let rafId: number | null = null;
+    let resizeObs: ResizeObserver | null = null;
+
+    const ROLE_COLORS: Record<number, [number, number, number]> = {
+        0: [0.96, 0.45, 0.09], // ytre vegg (oransje)
+        1: [0.23, 0.51, 0.96], // indre vegg (blå)
+        2: [0.13, 0.77, 0.37], // infill (grønn)
+        3: [0.92, 0.70, 0.03], // topp/bunn (gul)
+        4: [0.66, 0.33, 0.97], // støtte (lilla)
+    };
+    const DEFAULT_COLOR: [number, number, number] = [0.23, 0.51, 0.96];
+
+    function initViewer() {
+        if (!canvasHost || renderer) return;
+        const w = Math.max(canvasHost.clientWidth, 320);
+        const h = Math.max(canvasHost.clientHeight, 360);
+
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0xf8fafc);
+
+        camera = new THREE.PerspectiveCamera(40, w / h, 0.5, 2500);
+        camera.position.set(140, 120, 150);
+
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setSize(w, h);
+        canvasHost.appendChild(renderer.domElement);
+
+        controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+
+        // Lys for STL-modellen
+        const amb = new THREE.AmbientLight(0xffffff, 0.75);
+        scene.add(amb);
+        const dir1 = new THREE.DirectionalLight(0xffffff, 0.75);
+        dir1.position.set(120, 200, 140);
+        scene.add(dir1);
+        const dir2 = new THREE.DirectionalLight(0xffffff, 0.35);
+        dir2.position.set(-120, 100, -100);
+        scene.add(dir2);
+
+        // Neptune 4 byggeplate (235×235 mm)
+        const plateGeo = new THREE.PlaneGeometry(235, 235);
+        const plateMat = new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            side: THREE.DoubleSide,
+        });
+        const plate = new THREE.Mesh(plateGeo, plateMat);
+        plate.rotation.x = -Math.PI / 2;
+        plate.position.y = -0.15;
+        scene.add(plate);
+
+        const grid = new THREE.GridHelper(235, 24, 0x94a3b8, 0xe2e8f0);
+        scene.add(grid);
+
+        modelGroup = new THREE.Group();
+        layersGroup = new THREE.Group();
+        scene.add(modelGroup);
+        scene.add(layersGroup);
+
+        resizeObs = new ResizeObserver(() => {
+            if (!canvasHost || !renderer || !camera) return;
+            const nw = Math.max(canvasHost.clientWidth, 200);
+            const nh = Math.max(canvasHost.clientHeight, 240);
+            camera.aspect = nw / nh;
+            camera.updateProjectionMatrix();
+            renderer.setSize(nw, nh);
+        });
+        resizeObs.observe(canvasHost);
+
+        const loop = () => {
+            rafId = requestAnimationFrame(loop);
+            controls?.update();
+            if (renderer && scene && camera) renderer.render(scene, camera);
+        };
+        loop();
+    }
+
+    function disposeGroup(group: THREE.Group | null) {
+        if (!group) return;
+        while (group.children.length > 0) {
+            const child = group.children[0] as THREE.Mesh;
+            group.remove(child);
+            child.geometry?.dispose?.();
+            const mat = child.material as THREE.Material | THREE.Material[] | undefined;
+            if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+            else mat?.dispose?.();
+        }
+    }
+
+    function frameBox(box: THREE.Box3) {
+        if (!camera || !controls || box.isEmpty()) return;
+        const center = box.getCenter(new THREE.Vector3());
+        const size = box.getSize(new THREE.Vector3());
+        const dist = Math.max(size.x, size.y, size.z, 40) * 1.9;
+        controls.target.copy(center);
+        camera.position.set(center.x + dist * 0.72, center.y + dist * 0.65, center.z + dist * 0.72);
+        controls.update();
+    }
+
+    function renderModelMesh(prep: PreparedStl) {
+        disposeGroup(modelGroup);
+        if (!modelGroup) return;
+        const mat = new THREE.MeshStandardMaterial({
+            color: 0x207770,
+            roughness: 0.45,
+            metalness: 0.08,
+        });
+        const mesh = new THREE.Mesh(prep.previewGeometry, mat);
+        modelGroup.add(mesh);
+        frameBox(new THREE.Box3().setFromObject(mesh));
+    }
+
+    function renderSlicedLayers(outcome: SliceOutcome) {
+        disposeGroup(layersGroup);
+        layerLines = [];
+        if (!layersGroup) return;
+
+        const box = new THREE.Box3();
+        for (const layer of outcome.layers) {
+            const paths = layer.paths;
+            if (!paths || paths.length < 8) continue;
+            const verts = Math.floor(paths.length / 4);
+            const segVerts = verts - (verts % 2);
+            if (segVerts < 2) continue;
+
+            const positions = new Float32Array(segVerts * 3);
+            const colors = new Float32Array(segVerts * 3);
+            for (let i = 0; i < segVerts; i++) {
+                const px = paths[i * 4];
+                const py = paths[i * 4 + 1];
+                const pz = paths[i * 4 + 2];
+                const role = Math.floor(paths[i * 4 + 3]) & 15;
+                const [r, g, b] = ROLE_COLORS[role] ?? DEFAULT_COLOR;
+                positions[i * 3] = px;
+                positions[i * 3 + 1] = pz;
+                positions[i * 3 + 2] = -py;
+                colors[i * 3] = r;
+                colors[i * 3 + 1] = g;
+                colors[i * 3 + 2] = b;
+                box.expandByPoint(new THREE.Vector3(px, pz, -py));
+            }
+
+            const geom = new THREE.BufferGeometry();
+            geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            const mat = new THREE.LineBasicMaterial({ vertexColors: true });
+            const lines = new THREE.LineSegments(geom, mat);
+            layersGroup.add(lines);
+            layerLines.push(lines);
+        }
+
+        if (!box.isEmpty()) frameBox(box);
+    }
+
+    $: if (modelGroup && layersGroup) {
+        modelGroup.visible = viewMode === 'model';
+        layersGroup.visible = viewMode === 'sliced';
+    }
+
+    $: {
+        const cap = visibleLayer;
+        const onlyOne = singleLayerOnly;
+        for (let i = 0; i < layerLines.length; i++) {
+            layerLines[i].visible = onlyOne ? i === cap - 1 : i < cap;
+        }
+    }
+
+    // ── Profil- og filhåndtering ─────────────────────────────────────────────
+    function applyProfileDefaults(p: SlicerProfile | undefined) {
+        if (!p?.defaults) return;
+        layerHeightMm = p.defaults.layerHeightMm;
+        infillPercent = p.defaults.infillPercent;
+        supports = p.defaults.supports;
+        brim = p.defaults.brim;
+    }
+
+    function handleProfileChange() {
+        applyProfileDefaults(selectedProfile ?? undefined);
+        if (sliceResult) sliceDirty = true;
+    }
+
+    function markDirty() {
+        if (sliceResult) sliceDirty = true;
+    }
+
+    async function loadStlArrayBuffer(name: string, buf: ArrayBuffer) {
+        fileName = name;
+        rawStlBuffer = buf;
+        scalePercent = 100;
+        sliceResult = null;
+        sliceDirty = false;
+        sliceError = '';
+        sendFeedback = null;
+        showPreviousPicker = false;
+
+        await tick();
+        initViewer();
+        rebuildPrepared();
+        await runSlice();
+    }
+
+    function rebuildPrepared() {
+        if (!rawStlBuffer) return;
+        prepared = prepareStlBuffer(rawStlBuffer, scalePercent);
+        renderModelMesh(prepared);
+    }
+
+    function handleScaleInput() {
+        rebuildPrepared();
+        if (sliceResult) sliceDirty = true;
+    }
+
+    async function handleFileSelect(file: File | undefined | null) {
+        if (!file) return;
+        if (!file.name.toLowerCase().endsWith('.stl')) {
+            sliceError = 'Kun .stl-filer støttes.';
+            return;
+        }
+        const buf = await file.arrayBuffer();
+        await loadStlArrayBuffer(file.name, buf);
+    }
+
+    function handleDrop(e: DragEvent) {
+        e.preventDefault();
+        dragActive = false;
+        const file = e.dataTransfer?.files?.[0];
+        handleFileSelect(file);
+    }
+
+    async function openPreviousPicker() {
+        showPreviousPicker = !showPreviousPicker;
+        if (showPreviousPicker) {
+            await fetchUploadedFiles();
+        }
+    }
+
+    async function selectPreviousFile(name: string) {
+        sliceError = '';
+        try {
+            const res = await fetch(`/api/stl/${encodeURIComponent(name)}`);
+            if (!res.ok) throw new Error('Kunne ikke hente STL-filen.');
+            const buf = await res.arrayBuffer();
+            await loadStlArrayBuffer(name, buf);
+        } catch (err) {
+            sliceError = err instanceof Error ? err.message : 'Kunne ikke laste filen.';
+        }
+    }
+
+    async function runSlice() {
+        if (!prepared || !selectedProfile || slicing) return;
+        slicing = true;
+        sliceError = '';
+        sendFeedback = null;
+        progressPct = 0;
+        slicePhase = 'slice';
+
+        try {
+            const outcome = await sliceInBrowser(
+                prepared.buffer,
+                selectedProfile,
+                {
+                    layerHeightMm,
+                    infillPercent,
+                    supports,
+                    brim,
+                    slowFirstLayer,
+                    strongWalls,
+                },
+                (done, total, phase) => {
+                    slicePhase = phase;
+                    if (total > 0) progressPct = Math.min(100, Math.round((done / total) * 100));
+                },
+            );
+            sliceResult = outcome;
+            sliceDirty = false;
+            visibleLayer = Math.max(1, outcome.layers.length || outcome.layerCount);
+            singleLayerOnly = false;
+            renderSlicedLayers(outcome);
+            viewMode = 'sliced';
+        } catch (err) {
+            sliceError = err instanceof Error ? err.message : 'Slicing feilet.';
+        } finally {
+            slicing = false;
+        }
+    }
+
+    function handleDownloadGcode() {
+        if (!sliceResult) return;
+        const base = (fileName || 'modell').replace(/\.stl$/i, '');
+        saveAs(new Blob([sliceResult.gcode], { type: 'text/plain;charset=utf-8' }), `${base}.gcode`);
+    }
+
+    async function handleStartPrint() {
+        if (!sliceResult || !prepared || !selectedPrinter || sending) return;
+        sending = true;
+        sendFeedback = null;
+        try {
+            const base = (fileName || 'modell').replace(/\.stl$/i, '');
+            const gcodeName = `${base}.gcode`;
+            const form = new FormData();
+            form.append('printer', selectedPrinter.printer);
+            form.append('filename', gcodeName);
+            form.append('gcode', new Blob([sliceResult.gcode], { type: 'text/plain' }), gcodeName);
+            form.append('stl', new Blob([prepared.buffer], { type: 'model/stl' }), `${base}.stl`);
+
+            const res = await fetch('/api/print-gcode', { method: 'POST', body: form });
+            const data = await res.json().catch(() => ({}));
+            sendFeedback = {
+                ok: Boolean(res.ok && data?.success),
+                text:
+                    data?.message ||
+                    (res.ok
+                        ? `Utskriften er startet på ${selectedPrinter.printer}!`
+                        : 'Kunne ikke starte utskriften.'),
+            };
+        } catch (err) {
+            sendFeedback = {
+                ok: false,
+                text: err instanceof Error ? err.message : 'Nettverksfeil ved oppstart av utskrift.',
+            };
+        } finally {
+            sending = false;
+        }
+    }
+
+    onMount(async () => {
+        try {
+            const res = await fetch('/api/slicer-profiles');
+            if (res.ok) {
+                const data = await res.json();
+                if (Array.isArray(data.profiles) && data.profiles.length > 0) {
+                    profiles = data.profiles;
+                    selectedProfileId = profiles[0].id;
+                    applyProfileDefaults(profiles[0]);
+                }
+            }
+        } catch (err) {
+            console.error('Kunne ikke hente slicer-profiler:', err);
+        }
+    });
+
+    onDestroy(() => {
+        if (slicing) cancelBrowserSlice();
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        resizeObs?.disconnect();
+        disposeGroup(modelGroup);
+        disposeGroup(layersGroup);
+        controls?.dispose();
+        renderer?.dispose();
+    });
+</script>
+
+<section
+    class="workbench"
+    class:drag-active={dragActive}
+    aria-label="Slice og skriv ut STL"
+    on:dragover|preventDefault={() => (dragActive = true)}
+    on:dragleave={() => (dragActive = false)}
+    on:drop={handleDrop}
+>
+    <input
+        bind:this={fileInput}
+        type="file"
+        accept=".stl"
+        class="sr-only"
+        on:change={(e) => handleFileSelect(e.currentTarget.files?.[0])}
+    />
+
+    {#if !rawStlBuffer}
+        <div class="dropzone">
+            <div class="drop-icon" aria-hidden="true">📦</div>
+            <h2>Dra og slipp en STL-fil her</h2>
+            <p class="drop-sub">
+                Modellen slices rett i nettleseren — du får se hvert enkelt lag og utskriftstid før du starter!
+            </p>
+            <div class="drop-actions">
+                <button type="button" class="btn-primary" on:click={() => fileInput.click()}>
+                    Velg STL-fil fra datamaskinen
+                </button>
+                <button type="button" class="btn-secondary" on:click={openPreviousPicker}>
+                    Velg tidligere opplastet STL
+                </button>
+            </div>
+            {#if sliceError}
+                <div class="alert error">{sliceError}</div>
+            {/if}
+
+            {#if showPreviousPicker}
+                <div class="previous-picker">
+                    <input
+                        type="text"
+                        bind:value={previousFilter}
+                        placeholder="Søk i tidligere filer …"
+                        class="search-input"
+                    />
+                    <div class="previous-list">
+                        {#each filteredUploaded as f (f.name)}
+                            <button
+                                type="button"
+                                class="prev-item"
+                                on:click={() => selectPreviousFile(f.name)}
+                            >
+                                {f.name}
+                            </button>
+                        {:else}
+                            <div class="prev-empty">Ingen filer funnet.</div>
+                        {/each}
+                    </div>
+                </div>
+            {/if}
+        </div>
+    {:else}
+        <div class="workspace-grid">
+            <!-- Venstre: 3D-visning (STL + slicede lag) -->
+            <div class="viewer-col">
+                <div class="viewer-toolbar">
+                    <div class="file-meta">
+                        <strong class="fname" title={fileName}>{fileName}</strong>
+                        {#if prepared}
+                            <span class="dims">
+                                {prepared.sizeMm[0]} × {prepared.sizeMm[1]} × {prepared.sizeMm[2]} mm
+                            </span>
+                        {/if}
+                    </div>
+
+                    <div class="view-tabs" role="tablist">
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={viewMode === 'model'}
+                            class:active={viewMode === 'model'}
+                            on:click={() => (viewMode = 'model')}
+                        >
+                            3D-modell
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={viewMode === 'sliced'}
+                            class:active={viewMode === 'sliced'}
+                            disabled={!sliceResult}
+                            on:click={() => (viewMode = 'sliced')}
+                        >
+                            Slicet (lag-for-lag)
+                        </button>
+                    </div>
+
+                    <div class="toolbar-right">
+                        <button type="button" class="btn-ghost" on:click={() => fileInput.click()}>
+                            Bytt fil
+                        </button>
+                        <button type="button" class="btn-ghost" on:click={openPreviousPicker}>
+                            Tidligere
+                        </button>
+                    </div>
+                </div>
+
+                {#if showPreviousPicker}
+                    <div class="previous-drawer">
+                        <input
+                            type="text"
+                            bind:value={previousFilter}
+                            placeholder="Søk i tidligere STL-filer …"
+                            class="search-input"
+                        />
+                        <div class="previous-list">
+                            {#each filteredUploaded as f (f.name)}
+                                <button
+                                    type="button"
+                                    class="prev-item"
+                                    on:click={() => selectPreviousFile(f.name)}
+                                >
+                                    {f.name}
+                                </button>
+                            {:else}
+                                <div class="prev-empty">Ingen filer funnet.</div>
+                            {/each}
+                        </div>
+                    </div>
+                {/if}
+
+                <div class="canvas-wrap" bind:this={canvasHost}>
+                    {#if slicing}
+                        <div class="canvas-overlay">
+                            <div class="spinner" aria-hidden="true"></div>
+                            <span>
+                                {slicePhase === 'load' ? 'Laster slicer' : 'Slicer modell'} …
+                                {#if progressPct > 0}({progressPct}%){/if}
+                            </span>
+                        </div>
+                    {/if}
+                </div>
+
+                {#if sliceResult && viewMode === 'sliced' && sliceResult.layers.length > 0}
+                    <div class="layer-bar">
+                        <div class="layer-controls">
+                            <button
+                                type="button"
+                                class="step-btn"
+                                disabled={visibleLayer <= 1}
+                                on:click={() => (visibleLayer = Math.max(1, visibleLayer - 1))}
+                                aria-label="Forrige lag"
+                            >
+                                −
+                            </button>
+                            <input
+                                type="range"
+                                min="1"
+                                max={sliceResult.layers.length}
+                                bind:value={visibleLayer}
+                                aria-label="Velg lag"
+                            />
+                            <button
+                                type="button"
+                                class="step-btn"
+                                disabled={visibleLayer >= sliceResult.layers.length}
+                                on:click={() =>
+                                    (visibleLayer = Math.min(
+                                        sliceResult ? sliceResult.layers.length : 1,
+                                        visibleLayer + 1,
+                                    ))}
+                                aria-label="Neste lag"
+                            >
+                                +
+                            </button>
+                        </div>
+                        <div class="layer-meta">
+                            <span class="layer-count">
+                                Lag <strong>{visibleLayer}</strong> av {sliceResult.layers.length}
+                                {#if sliceResult.layers[visibleLayer - 1]}
+                                    ({sliceResult.layers[visibleLayer - 1].z.toFixed(2)} mm)
+                                {/if}
+                            </span>
+                            <label class="single-toggle">
+                                <input type="checkbox" bind:checked={singleLayerOnly} />
+                                Vis kun dette laget
+                            </label>
+                        </div>
+                        <div class="legend">
+                            <span><i class="dot wall-out"></i> Ytre vegg</span>
+                            <span><i class="dot wall-in"></i> Indre vegg</span>
+                            <span><i class="dot infill"></i> Fyll</span>
+                            <span><i class="dot top"></i> Topp/bunn</span>
+                            <span><i class="dot support"></i> Støtte</span>
+                        </div>
+                    </div>
+                {/if}
+            </div>
+
+            <!-- Høyre: Enkle innstillinger, resultat og start utskrift -->
+            <div class="controls-col">
+                {#if profiles.length > 0}
+                    <div class="field">
+                        <label for="pm-profile">Skriverprofil</label>
+                        <select
+                            id="pm-profile"
+                            bind:value={selectedProfileId}
+                            on:change={handleProfileChange}
+                        >
+                            {#each profiles as p (p.id)}
+                                <option value={p.id}>{p.name}</option>
+                            {/each}
+                        </select>
+                        {#if selectedProfile?.description}
+                            <p class="hint">{selectedProfile.description}</p>
+                        {/if}
+                    </div>
+                {/if}
+
+                <div class="field">
+                    <div class="label-row">
+                        <label for="pm-scale">Størrelse: <strong>{scalePercent}%</strong></label>
+                        {#if scalePercent !== 100}
+                            <button
+                                type="button"
+                                class="reset-link"
+                                on:click={() => {
+                                    scalePercent = 100;
+                                    handleScaleInput();
+                                }}
+                            >
+                                100%
+                            </button>
+                        {/if}
+                    </div>
+                    <input
+                        id="pm-scale"
+                        type="range"
+                        min="25"
+                        max="200"
+                        step="5"
+                        bind:value={scalePercent}
+                        on:input={handleScaleInput}
+                    />
+                </div>
+
+                <div class="field">
+                    <span class="field-label">Kvalitet (laghøyde)</span>
+                    <div class="pill-group">
+                        <button
+                            type="button"
+                            class:active={layerHeightMm === 0.12}
+                            on:click={() => {
+                                layerHeightMm = 0.12;
+                                markDirty();
+                            }}
+                        >
+                            Fin<br /><small>0,12 mm</small>
+                        </button>
+                        <button
+                            type="button"
+                            class:active={layerHeightMm === 0.2}
+                            on:click={() => {
+                                layerHeightMm = 0.2;
+                                markDirty();
+                            }}
+                        >
+                            Normal<br /><small>0,20 mm</small>
+                        </button>
+                        <button
+                            type="button"
+                            class:active={layerHeightMm === 0.28}
+                            on:click={() => {
+                                layerHeightMm = 0.28;
+                                markDirty();
+                            }}
+                        >
+                            Rask<br /><small>0,28 mm</small>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="field">
+                    <label for="pm-infill">Fyllgrad: <strong>{infillPercent}%</strong></label>
+                    <input
+                        id="pm-infill"
+                        type="range"
+                        min="0"
+                        max="100"
+                        step="5"
+                        bind:value={infillPercent}
+                        on:input={markDirty}
+                    />
+                </div>
+
+                <div class="toggles-box">
+                    <label class="toggle-row">
+                        <input
+                            type="checkbox"
+                            bind:checked={slowFirstLayer}
+                            on:change={markDirty}
+                        />
+                        <span>
+                            <strong>Tregere print på første lag</strong>
+                            <small>Bedre feste mot byggeplaten</small>
+                        </span>
+                    </label>
+                    <label class="toggle-row">
+                        <input type="checkbox" bind:checked={supports} on:change={markDirty} />
+                        <span>
+                            <strong>Støtte for overheng</strong>
+                            <small>Holder oppe deler som stikker ut</small>
+                        </span>
+                    </label>
+                    <label class="toggle-row">
+                        <input type="checkbox" bind:checked={brim} on:change={markDirty} />
+                        <span>
+                            <strong>Brim (ekstra feste)</strong>
+                            <small>Tynn kant rundt bunnen så den ikke løsner</small>
+                        </span>
+                    </label>
+                    <label class="toggle-row">
+                        <input type="checkbox" bind:checked={strongWalls} on:change={markDirty} />
+                        <span>
+                            <strong>Ekstra sterke vegger</strong>
+                            <small>Tykkere yttervegger for mer holdbar figur</small>
+                        </span>
+                    </label>
+                </div>
+
+                <button
+                    type="button"
+                    class="btn-slice"
+                    class:dirty={sliceDirty}
+                    disabled={slicing}
+                    on:click={runSlice}
+                >
+                    {#if slicing}
+                        Slicer … {progressPct > 0 ? `(${progressPct}%)` : ''}
+                    {:else if sliceDirty}
+                        ↻ Oppdater forhåndsvisning (Slice på nytt)
+                    {:else}
+                        ↻ Slice på nytt
+                    {/if}
+                </button>
+
+                {#if sliceError}
+                    <div class="alert error">{sliceError}</div>
+                {/if}
+
+                {#if sliceResult}
+                    <div class="stats-card">
+                        <div class="stat">
+                            <span>Estimert tid</span>
+                            <strong>{formatPrintTime(sliceResult.estimatedTimeSec)}</strong>
+                        </div>
+                        <div class="stat">
+                            <span>Filament</span>
+                            <strong>
+                                {sliceResult.filamentGrams} g ({(sliceResult.filamentMm / 1000).toFixed(1)} m)
+                            </strong>
+                        </div>
+                        <div class="stat">
+                            <span>Antall lag</span>
+                            <strong>{sliceResult.layerCount}</strong>
+                        </div>
+                    </div>
+
+                    <p class="color-note">
+                        <strong>Husk fargen:</strong> sjekk at riktig plast står i skriveren før du starter.
+                    </p>
+
+                    <button
+                        type="button"
+                        class="btn-print"
+                        disabled={!canStartPrint}
+                        on:click={handleStartPrint}
+                    >
+                        {#if sending}
+                            Sender til skriver …
+                        {:else if selectedPrinter && selectedPrinter.state?.text === 'Operational'}
+                            ▶ Start utskrift på #{selectedPrinter.number} ({selectedPrinter.printer})
+                        {:else}
+                            Velg en ledig (grønn) skriver øverst
+                        {/if}
+                    </button>
+
+                    <button type="button" class="btn-secondary" on:click={handleDownloadGcode}>
+                        ⬇ Last ned .gcode
+                    </button>
+
+                    {#if sendFeedback}
+                        <div class="alert" class:ok={sendFeedback.ok} class:error={!sendFeedback.ok}>
+                            {sendFeedback.text}
+                        </div>
+                    {/if}
+                {/if}
+            </div>
+        </div>
+    {/if}
+</section>
+
+<style>
+    .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+    }
+    .workbench {
+        border: 2px solid #e2e8f0;
+        border-radius: 16px;
+        background: #ffffff;
+        overflow: hidden;
+        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+        transition: border-color 0.15s, background 0.15s;
+    }
+    .workbench.drag-active {
+        border-color: #207770;
+        background: #f0fdfa;
+    }
+    .dropzone {
+        padding: 48px 24px;
+        text-align: center;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+    }
+    .drop-icon {
+        font-size: 46px;
+        line-height: 1;
+    }
+    .dropzone h2 {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 700;
+        color: #0f172a;
+    }
+    .drop-sub {
+        margin: 0;
+        max-width: 460px;
+        font-size: 14.5px;
+        color: #475569;
+        line-height: 1.5;
+    }
+    .drop-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+        margin-top: 6px;
+    }
+    .previous-picker {
+        width: min(460px, 100%);
+        margin-top: 12px;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 10px;
+        background: #f8fafc;
+        text-align: left;
+    }
+    .previous-drawer {
+        padding: 10px 12px;
+        background: #f8fafc;
+        border-bottom: 1px solid #e2e8f0;
+    }
+    .search-input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 7px 10px;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        font-size: 13px;
+        margin-bottom: 8px;
+    }
+    .previous-list {
+        max-height: 180px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+    .prev-item {
+        text-align: left;
+        padding: 7px 10px;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: #ffffff;
+        color: #0f172a;
+        font-size: 13px;
+        cursor: pointer;
+    }
+    .prev-item:hover {
+        border-color: #207770;
+        background: #f0fdfa;
+    }
+    .prev-empty {
+        padding: 10px;
+        font-size: 13px;
+        color: #64748b;
+        text-align: center;
+    }
+
+    .workspace-grid {
+        display: grid;
+        grid-template-columns: 1fr 330px;
+        min-height: 540px;
+    }
+    @media (max-width: 900px) {
+        .workspace-grid {
+            grid-template-columns: 1fr;
+        }
+    }
+    .viewer-col {
+        display: flex;
+        flex-direction: column;
+        border-right: 1px solid #e2e8f0;
+        background: #f8fafc;
+        min-width: 0;
+    }
+    .viewer-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 10px 14px;
+        background: #ffffff;
+        border-bottom: 1px solid #e2e8f0;
+    }
+    .file-meta {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+    }
+    .fname {
+        font-size: 14px;
+        color: #0f172a;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 220px;
+    }
+    .dims {
+        font-size: 12px;
+        color: #64748b;
+    }
+    .view-tabs {
+        display: inline-flex;
+        background: #f1f5f9;
+        padding: 3px;
+        border-radius: 10px;
+        gap: 3px;
+    }
+    .view-tabs button {
+        border: none;
+        background: transparent;
+        padding: 6px 12px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #475569;
+        cursor: pointer;
+    }
+    .view-tabs button.active {
+        background: #ffffff;
+        color: #0f172a;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+    }
+    .view-tabs button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+    }
+    .toolbar-right {
+        display: flex;
+        gap: 6px;
+    }
+    .btn-ghost {
+        padding: 6px 10px;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        border-radius: 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #334155;
+        cursor: pointer;
+    }
+    .btn-ghost:hover {
+        background: #f1f5f9;
+    }
+    .canvas-wrap {
+        position: relative;
+        flex: 1;
+        min-height: 380px;
+    }
+    .canvas-overlay {
+        position: absolute;
+        inset: 0;
+        background: rgba(248, 250, 252, 0.85);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        font-size: 14px;
+        font-weight: 600;
+        color: #334155;
+        z-index: 2;
+    }
+    .layer-bar {
+        background: #ffffff;
+        border-top: 1px solid #e2e8f0;
+        padding: 10px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+    .layer-controls {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+    .layer-controls input[type='range'] {
+        flex: 1;
+    }
+    .step-btn {
+        width: 30px;
+        height: 30px;
+        border: 1px solid #cbd5e1;
+        background: #f8fafc;
+        border-radius: 8px;
+        font-size: 16px;
+        font-weight: 700;
+        cursor: pointer;
+        color: #0f172a;
+    }
+    .step-btn:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+    }
+    .layer-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 13px;
+        color: #334155;
+    }
+    .single-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        font-size: 11.5px;
+        color: #64748b;
+    }
+    .legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+    }
+    .dot {
+        display: inline-block;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+    }
+    .dot.wall-out { background: #f57317; }
+    .dot.wall-in { background: #3b82f6; }
+    .dot.infill { background: #22c55e; }
+    .dot.top { background: #eab308; }
+    .dot.support { background: #a855f7; }
+
+    .controls-col {
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        background: #ffffff;
+    }
+    .field {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+    }
+    .field label,
+    .field-label {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #334155;
+    }
+    .label-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+    .reset-link {
+        background: none;
+        border: none;
+        color: #207770;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+    }
+    .field select {
+        padding: 8px 10px;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        font-size: 13.5px;
+        background: #ffffff;
+        color: #0f172a;
+    }
+    .hint {
+        margin: 0;
+        font-size: 12px;
+        color: #64748b;
+        line-height: 1.4;
+    }
+    .pill-group {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 6px;
+    }
+    .pill-group button {
+        padding: 7px 6px;
+        border: 1px solid #cbd5e1;
+        border-radius: 8px;
+        background: #f8fafc;
+        color: #334155;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        line-height: 1.25;
+    }
+    .pill-group button small {
+        font-weight: 400;
+        font-size: 11px;
+        color: #64748b;
+    }
+    .pill-group button.active {
+        border-color: #207770;
+        background: #f0fdfa;
+        color: #115e59;
+    }
+    .toggles-box {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px;
+        border-radius: 10px;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+    }
+    .toggle-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        cursor: pointer;
+        font-size: 13px;
+        color: #0f172a;
+    }
+    .toggle-row input {
+        margin-top: 3px;
+    }
+    .toggle-row small {
+        display: block;
+        font-size: 11.5px;
+        color: #64748b;
+    }
+    .btn-primary,
+    .btn-secondary,
+    .btn-slice,
+    .btn-print {
+        padding: 10px 14px;
+        border-radius: 10px;
+        font-size: 14px;
+        font-weight: 700;
+        border: none;
+        cursor: pointer;
+        transition: opacity 0.15s, transform 0.1s;
+    }
+    .btn-primary {
+        background: #207770;
+        color: #ffffff;
+    }
+    .btn-secondary {
+        background: #e2e8f0;
+        color: #1e293b;
+    }
+    .btn-slice {
+        background: #f1f5f9;
+        color: #0f172a;
+        border: 1px solid #cbd5e1;
+    }
+    .btn-slice.dirty {
+        background: #fef3c7;
+        border-color: #f59e0b;
+        color: #92400e;
+    }
+    .btn-print {
+        background: #2c772d;
+        color: #ffffff;
+        padding: 12px 14px;
+    }
+    .btn-print:disabled,
+    .btn-slice:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+    }
+    .stats-card {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: #f0fdfa;
+        border: 1px solid #ccfbf1;
+        font-size: 13px;
+        color: #134e4a;
+    }
+    .stat {
+        display: flex;
+        justify-content: space-between;
+    }
+    .color-note {
+        margin: 0;
+        padding: 8px 10px;
+        border-left: 4px solid #b05555;
+        background: #fdf5f5;
+        font-size: 12px;
+        color: #7f1d1d;
+        line-height: 1.4;
+    }
+    .alert {
+        padding: 9px 11px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        line-height: 1.4;
+    }
+    .alert.error {
+        background: #fef2f2;
+        color: #991b1b;
+    }
+    .alert.ok {
+        background: #f0fdf4;
+        color: #166534;
+    }
+    .spinner {
+        width: 26px;
+        height: 26px;
+        border: 3px solid #cbd5e1;
+        border-top-color: #207770;
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin {
+        to { transform: rotate(360deg); }
+    }
+</style>

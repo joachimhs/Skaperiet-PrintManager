@@ -3,6 +3,15 @@ import { defineConfig } from 'vite';
 
 export default defineConfig({
 	plugins: [sveltekit()],
+	worker: {
+		format: 'es'
+	},
+	build: {
+		target: 'es2022'
+	},
+	optimizeDeps: {
+		exclude: ['three-slicer']
+	},
 	server: {
 		host: '0.0.0.0'
 	}

@@ -7,7 +7,7 @@ export interface PhysicalPrinter {
     ip: string;
 }
 
-const DATA_DIR = '/app/data';
+const DATA_DIR = fs.existsSync('/app/data') ? '/app/data' : path.resolve(process.cwd(), 'data');
 const PRINTERS_FILE = path.join(DATA_DIR, 'printers.json');
 
 function ensureDataDir(): void {

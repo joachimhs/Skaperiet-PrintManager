@@ -1,0 +1,262 @@
+import * as THREE from 'three';
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
+
+export interface SlicerProfile {
+    id: string;
+    name: string;
+    description: string;
+    defaults: {
+        layerHeightMm: number;
+        infillPercent: number;
+        supports: boolean;
+        brim: boolean;
+    };
+    params: Record<string, unknown>;
+}
+
+export interface SliceOverrides {
+    layerHeightMm: number;
+    infillPercent: number;
+    supports: boolean;
+    brim: boolean;
+    slowFirstLayer: boolean;
+    strongWalls: boolean;
+}
+
+export interface SlicedLayer {
+    z: number;
+    idx: number;
+    paths?: Float32Array;
+}
+
+export interface SliceOutcome {
+    gcode: string;
+    layerCount: number;
+    estimatedTimeSec: number;
+    filamentMm: number;
+    filamentGrams: number;
+    warnings: string[];
+    layers: SlicedLayer[];
+}
+
+export interface PreparedStl {
+    /** Binær STL sentrert rundt (0, 0) i X/Y med bunnen i Z = 0, skalert etter ønsket prosent. */
+    buffer: ArrayBuffer;
+    /** Geometri i Three.js Y-opp-rom for forhåndsvisning på byggeplaten. */
+    previewGeometry: THREE.BufferGeometry;
+    /** Størrelse i mm: [bredde X, dybde Y, høyde Z]. */
+    sizeMm: [number, number, number];
+}
+
+/**
+ * Leser vilkårlig STL (binær eller ASCII), skalerer den, sentrerer X/Y rundt origo
+ * og legger bunnen på Z = 0 — klart både for 3D-forhåndsvisning og `three-slicer`.
+ */
+export function prepareStlBuffer(rawBuffer: ArrayBuffer, scalePercent: number): PreparedStl {
+    const loader = new STLLoader();
+    const geom = loader.parse(rawBuffer);
+    const factor = Math.max(0.1, Math.min(4.0, (Number(scalePercent) || 100) / 100));
+    if (Math.abs(factor - 1) > 1e-4) {
+        geom.scale(factor, factor, factor);
+    }
+
+    geom.computeBoundingBox();
+    const bb = geom.boundingBox!;
+    const cx = (bb.min.x + bb.max.x) / 2;
+    const cy = (bb.min.y + bb.max.y) / 2;
+    const minZ = bb.min.z;
+    // STL er Z-opp: sentrer X/Y rundt 0, legg bunnen i Z = 0.
+    geom.translate(-cx, -cy, -minZ);
+    geom.computeBoundingBox();
+    geom.computeVertexNormals();
+
+    const finalBox = geom.boundingBox!;
+    const sizeMm: [number, number, number] = [
+        Math.round((finalBox.max.x - finalBox.min.x) * 10) / 10,
+        Math.round((finalBox.max.y - finalBox.min.y) * 10) / 10,
+        Math.round((finalBox.max.z - finalBox.min.z) * 10) / 10,
+    ];
+
+    // Eksporter ren binær STL i Z-opp for three-slicer
+    const exporter = new STLExporter();
+    const exportMesh = new THREE.Mesh(geom);
+    exportMesh.updateMatrixWorld(true);
+    const parsed = exporter.parse(exportMesh, { binary: true }) as unknown as ArrayBuffer | ArrayBufferView;
+    const buffer = ArrayBuffer.isView(parsed)
+        ? (parsed.buffer.slice(parsed.byteOffset, parsed.byteOffset + parsed.byteLength) as ArrayBuffer)
+        : parsed;
+
+    // For Three.js-forhåndsvisning (Y-opp): roter −90° om X slik at STL Z blir Three Y.
+    const previewGeometry = geom.clone();
+    previewGeometry.rotateX(-Math.PI / 2);
+    previewGeometry.computeVertexNormals();
+    geom.dispose();
+
+    return { buffer, previewGeometry, sizeMm };
+}
+
+export function estimateFilamentGrams(filamentMm: number, diameterMm = 1.75, density = 1.24): number {
+    if (!Number.isFinite(filamentMm) || filamentMm <= 0) return 0;
+    const r = diameterMm / 2;
+    return Math.round(((filamentMm * Math.PI * r * r) / 1000) * density * 10) / 10;
+}
+
+export function formatPrintTime(seconds: number): string {
+    if (!Number.isFinite(seconds) || seconds <= 0) return '< 1 min';
+    const mins = Math.max(1, Math.round(seconds / 60));
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h === 0) return `${m} min`;
+    return m === 0 ? `${h} t` : `${h} t ${m} min`;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let workerClient: any = null;
+
+async function getSlicerClient() {
+    if (!workerClient) {
+        const { createSlicerClient } = await import('three-slicer/client');
+        const next = createSlicerClient();
+        next.worker?.addEventListener('error', (ev: ErrorEvent) => {
+            console.error('[PrintManager slicer] Worker-feil:', ev.message, ev.filename, ev.lineno);
+            if (workerClient === next) workerClient = null;
+        });
+        workerClient = next;
+    }
+    return workerClient;
+}
+
+export function cancelBrowserSlice(): void {
+    if (!workerClient) return;
+    const stopped = workerClient.cancel?.();
+    if (!stopped) {
+        workerClient.terminate?.();
+        workerClient = null;
+    }
+}
+
+export async function sliceInBrowser(
+    stlBuffer: ArrayBuffer,
+    profile: SlicerProfile,
+    overrides: SliceOverrides,
+    onProgress?: (done: number, total: number, phase: 'load' | 'slice') => void,
+): Promise<SliceOutcome> {
+    const client = await getSlicerClient();
+
+    const baseWallLoops = Math.max(1, Number(profile.params.wall_loops ?? 3));
+    const params: Record<string, unknown> = {
+        first_layer_height: 0.28,
+        line_width: 0.45,
+        nozzle_diameter: 0.4,
+        filament_diameter: 1.75,
+        ...profile.params,
+        layer_height: overrides.layerHeightMm,
+        infill_density: Math.max(0, Math.min(1, overrides.infillPercent / 100)),
+        enable_support: overrides.supports,
+        brim_width: overrides.brim ? Math.max(6, Number(profile.params.brim_width ?? 0) || 6) : 0,
+        wall_loops: overrides.strongWalls ? Math.max(4, baseWallLoops + 1) : baseWallLoops,
+        ...(overrides.slowFirstLayer
+            ? {
+                  initial_layer_speed: 20,
+                  initial_layer_infill_speed: 25,
+                  initial_layer_travel_speed: 80,
+              }
+            : {}),
+    };
+
+    const gcodeChunks: string[] = [];
+    const layers: SlicedLayer[] = [];
+
+    const IDLE_TIMEOUT_MS = 30_000;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let onWorkerError: ((ev: ErrorEvent) => void) | null = null;
+    let onKernelLoad: ((ev: MessageEvent) => void) | null = null;
+
+    const cleanup = () => {
+        if (idleTimer !== null) {
+            clearTimeout(idleTimer);
+            idleTimer = null;
+        }
+        if (onWorkerError) client.worker?.removeEventListener('error', onWorkerError);
+        if (onKernelLoad) client.worker?.removeEventListener('message', onKernelLoad);
+    };
+
+    // Send kopi slik at overføring til worker ikke tømmer originalbufferet
+    const stlCopy = stlBuffer.slice(0);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const res: any = await new Promise((resolve, reject) => {
+        const resetTimer = () => {
+            if (idleTimer !== null) clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => {
+                cleanup();
+                client.terminate?.();
+                if (workerClient === client) workerClient = null;
+                reject(new Error('Sliceren svarte ikke innen 30 sekunder. Prøv igjen.'));
+            }, IDLE_TIMEOUT_MS);
+        };
+
+        onWorkerError = (ev: ErrorEvent) => {
+            cleanup();
+            if (workerClient === client) workerClient = null;
+            reject(new Error(`Slicer-feil: ${ev.message || 'ukjent feil'}`));
+        };
+        onKernelLoad = (ev: MessageEvent) => {
+            if (ev.data?.type === 'kernelLoad') {
+                resetTimer();
+                onProgress?.(ev.data.loaded, ev.data.total, 'load');
+            }
+        };
+        client.worker?.addEventListener('error', onWorkerError);
+        client.worker?.addEventListener('message', onKernelLoad);
+        resetTimer();
+
+        client
+            .slice(stlCopy, params, {
+                onProgress(done: number, total: number) {
+                    resetTimer();
+                    onProgress?.(done, total, 'slice');
+                },
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                onLayer(layer: any) {
+                    resetTimer();
+                    if (layer.gcode) gcodeChunks.push(layer.gcode);
+                    layers.push({
+                        z: layer.z,
+                        idx: layer.idx,
+                        paths: layer.paths,
+                    });
+                },
+            })
+            .then(
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                (r: any) => {
+                    cleanup();
+                    resolve(r);
+                },
+                (err: unknown) => {
+                    cleanup();
+                    reject(err);
+                },
+            );
+    });
+
+    if (res.error) {
+        throw new Error(String(res.error));
+    }
+
+    const gcode = res.gcode ?? gcodeChunks.join('');
+    const stats = res.stats ?? {};
+    const filamentMm = Number(stats.filament_mm ?? 0) || 0;
+
+    return {
+        gcode,
+        layerCount: Number(stats.layers ?? layers.length) || 0,
+        estimatedTimeSec: Number(stats.time_estimate ?? 0) || 0,
+        filamentMm,
+        filamentGrams: estimateFilamentGrams(filamentMm),
+        warnings: Array.isArray(res.warnings) ? res.warnings : [],
+        layers,
+    };
+}

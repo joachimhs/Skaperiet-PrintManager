@@ -119,9 +119,16 @@ function generatePrinterProfiles() {
 }
 
 export async function fetchPrinters() {
-    const rawResponse = await fetch('/api/printers');
-    const printerData = await rawResponse.json();
-    printers.set(printerData);
+    try {
+        const rawResponse = await fetch('/api/printers');
+        if (!rawResponse.ok) return;
+        const printerData = await rawResponse.json();
+        if (Array.isArray(printerData)) {
+            printers.set(printerData);
+        }
+    } catch {
+        // behold siste kjente status ved midlertidig nettverksfeil
+    }
 }
 
 export async function updatePrinters() {

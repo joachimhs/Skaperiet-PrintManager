@@ -1,0 +1,452 @@
+<script lang="ts">
+    import {
+        printers,
+        isAdmin,
+        adminAddPrinter,
+        adminUpdatePrinter,
+        adminDeletePrinter,
+    } from '$lib/stores/printerStore';
+    import type { Printer } from '$lib/types/Printer';
+
+    export let selectedPrinterName: string = '';
+
+    // Velg første ledige skriver automatisk hvis ingen gyldig skriver er valgt ennå.
+    $: {
+        const current = $printers.find((p) => p.printer === selectedPrinterName);
+        if (!current || current.state?.text !== 'Operational') {
+            const firstFree = $printers.find((p) => p.state?.text === 'Operational');
+            if (firstFree) {
+                selectedPrinterName = firstFree.printer;
+            } else if (!current) {
+                selectedPrinterName = '';
+            }
+        }
+    }
+
+    let editingPrinter: string | null = null;
+    let editNumber: number | '' = '';
+    let editName = '';
+    let editIp = '';
+    let editError = '';
+
+    let showAddForm = false;
+    let newNumber: number | '' = '';
+    let newName = '';
+    let newIp = '';
+    let addError = '';
+
+    function minutesLeft(p: Printer): number | null {
+        const st = p.printStatus;
+        if (!st || !st.progress) return null;
+        return Math.ceil((st.printDuration / st.progress - st.printDuration) / 60);
+    }
+
+    function formatMin(m: number): string {
+        if (m < 60) return `${m} min`;
+        const h = Math.floor(m / 60);
+        const r = m % 60;
+        return r === 0 ? `${h} t` : `${h} t ${r} min`;
+    }
+
+    function startEdit(p: Printer) {
+        editingPrinter = p.printer;
+        editNumber = p.number;
+        editName = p.printer;
+        editIp = p.ip;
+        editError = '';
+    }
+
+    async function saveEdit() {
+        if (!editingPrinter) return;
+        editError = '';
+        const number =
+            Number.isFinite(Number(editNumber)) && editNumber !== ''
+                ? Number(editNumber)
+                : undefined;
+        const res = await adminUpdatePrinter(editingPrinter, {
+            printer: editName,
+            ip: editIp,
+            number,
+        });
+        if (res.success) {
+            editingPrinter = null;
+        } else {
+            editError = res.message || 'Kunne ikke lagre';
+        }
+    }
+
+    async function removePrinter(name: string) {
+        if (!confirm(`Er du sikker på at du vil slette ${name}?`)) return;
+        await adminDeletePrinter(name);
+    }
+
+    async function handleAdd() {
+        addError = '';
+        if (!newName.trim() || !newIp.trim()) {
+            addError = 'Navn og IP er påkrevd';
+            return;
+        }
+        const number =
+            Number.isFinite(Number(newNumber)) && newNumber !== '' ? Number(newNumber) : undefined;
+        const res = await adminAddPrinter(newName.trim(), newIp.trim(), number);
+        if (res.success) {
+            newNumber = '';
+            newName = '';
+            newIp = '';
+            showAddForm = false;
+        } else {
+            addError = res.message || 'Kunne ikke legge til skriver';
+        }
+    }
+</script>
+
+<section class="printer-bar-section" aria-label="Status på 3D-skrivere">
+    <div class="bar-header">
+        <h2>Velg 3D-skriver</h2>
+        {#if $isAdmin}
+            <button
+                type="button"
+                class="add-btn"
+                on:click={() => {
+                    showAddForm = !showAddForm;
+                    addError = '';
+                }}
+            >
+                {showAddForm ? 'Lukk' : '+ Legg til skriver'}
+            </button>
+        {/if}
+    </div>
+
+    {#if $isAdmin && showAddForm}
+        <div class="admin-panel">
+            <input type="number" min="1" bind:value={newNumber} placeholder="Nr" class="input-sm" />
+            <input type="text" bind:value={newName} placeholder="Navn (f.eks. neptune6)" />
+            <input type="text" bind:value={newIp} placeholder="IP (f.eks. 192.168.68.57:7125)" />
+            <button type="button" class="btn-save" on:click={handleAdd}>Lagre</button>
+            {#if addError}<span class="err">{addError}</span>{/if}
+        </div>
+    {/if}
+
+    <div class="printer-cards">
+        {#each $printers as p (p.number ?? p.printer)}
+            {@const isReady = p.state?.text === 'Operational'}
+            {@const isPrinting = p.state?.text === 'Printing'}
+            {@const isSelected = selectedPrinterName === p.printer && isReady}
+            {@const left = isPrinting ? minutesLeft(p) : null}
+
+            {#if editingPrinter === p.printer && $isAdmin}
+                <div class="pcard editing">
+                    <div class="edit-fields">
+                        <input type="number" min="1" bind:value={editNumber} placeholder="Nr" />
+                        <input type="text" bind:value={editName} placeholder="Navn" />
+                        <input type="text" bind:value={editIp} placeholder="IP" />
+                    </div>
+                    {#if editError}<div class="err">{editError}</div>{/if}
+                    <div class="edit-actions">
+                        <button type="button" class="btn-save" on:click={saveEdit}>Lagre</button>
+                        <button type="button" class="btn-cancel" on:click={() => (editingPrinter = null)}>
+                            Avbryt
+                        </button>
+                    </div>
+                </div>
+            {:else}
+                <div
+                    class="pcard"
+                    class:ready={isReady}
+                    class:printing={isPrinting}
+                    class:offline={!isReady && !isPrinting}
+                    class:selected={isSelected}
+                    role="button"
+                    tabindex={isReady ? 0 : -1}
+                    aria-pressed={isSelected}
+                    on:click={() => {
+                        if (isReady) selectedPrinterName = p.printer;
+                    }}
+                    on:keydown={(e) => {
+                        if (isReady && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            selectedPrinterName = p.printer;
+                        }
+                    }}
+                >
+                    <div class="pcard-top">
+                        <div class="pcard-title">
+                            <span class="pnum">#{p.number ?? '?'}</span>
+                            <span class="pname">{p.printer}</span>
+                        </div>
+                        <span class="badge" class:ready={isReady} class:printing={isPrinting}>
+                            {#if isReady}
+                                {isSelected ? 'Valgt ✓' : 'Ledig'}
+                            {:else if isPrinting}
+                                {p.printStatus ? `${Math.round(p.printStatus.progress * 100)}%` : 'Skriver ut'}
+                            {:else}
+                                Frakoblet
+                            {/if}
+                        </span>
+                    </div>
+
+                    <div class="pcard-temps">
+                        <span>Dyse: {Math.round(p.temperature?.tool0?.actual ?? 0)}°C</span>
+                        <span>Plate: {Math.round(p.temperature?.bed?.actual ?? 0)}°C</span>
+                    </div>
+
+                    {#if isPrinting && p.printStatus}
+                        <div class="progress-wrap">
+                            <div
+                                class="progress-fill"
+                                style="width: {Math.round((p.printStatus.progress || 0) * 100)}%"
+                            ></div>
+                        </div>
+                        <div class="print-meta" title={p.printStatus.filename}>
+                            <span class="pfile">{p.printStatus.filename}</span>
+                            {#if left !== null}
+                                <span class="pleft">~{formatMin(left)}</span>
+                            {/if}
+                        </div>
+                    {/if}
+
+                    {#if $isAdmin}
+                        <div class="admin-row">
+                            <button
+                                type="button"
+                                class="link-btn"
+                                on:click|stopPropagation={() => startEdit(p)}
+                            >
+                                Rediger
+                            </button>
+                            <button
+                                type="button"
+                                class="link-btn danger"
+                                on:click|stopPropagation={() => removePrinter(p.printer)}
+                            >
+                                Slett
+                            </button>
+                        </div>
+                    {/if}
+                </div>
+            {/if}
+        {/each}
+    </div>
+</section>
+
+<style>
+    .printer-bar-section {
+        margin-bottom: 20px;
+    }
+    .bar-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+    }
+    .bar-header h2 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 700;
+        color: #1e293b;
+        text-align: left;
+    }
+    .add-btn {
+        padding: 6px 12px;
+        border: 1px dashed #207770;
+        background: #f0fdfa;
+        color: #207770;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .admin-panel {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        padding: 10px 12px;
+        background: #f8fafc;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        margin-bottom: 10px;
+    }
+    .admin-panel input {
+        padding: 6px 9px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        font-size: 13px;
+    }
+    .input-sm {
+        width: 64px;
+    }
+    .printer-cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+        gap: 10px;
+    }
+    .pcard {
+        border: 2px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 10px 12px;
+        background: #ffffff;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        transition: border-color 0.15s, box-shadow 0.15s, transform 0.1s;
+    }
+    .pcard.ready {
+        cursor: pointer;
+        border-color: #bbf7d0;
+    }
+    .pcard.ready:hover {
+        border-color: #2c772d;
+        transform: translateY(-1px);
+    }
+    .pcard.selected {
+        border-color: #2c772d;
+        background: #f0fdf4;
+        box-shadow: 0 0 0 3px rgba(44, 119, 45, 0.15);
+    }
+    .pcard.printing {
+        border-color: #fde68a;
+        background: #fffbeb;
+    }
+    .pcard.offline {
+        opacity: 0.65;
+        background: #f8fafc;
+    }
+    .pcard-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+    }
+    .pcard-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 700;
+        font-size: 14px;
+        color: #0f172a;
+    }
+    .pnum {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 24px;
+        height: 22px;
+        padding: 0 5px;
+        border-radius: 6px;
+        background: #e2e8f0;
+        color: #334155;
+        font-size: 12px;
+    }
+    .pcard.selected .pnum {
+        background: #2c772d;
+        color: #ffffff;
+    }
+    .badge {
+        font-size: 11px;
+        font-weight: 700;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: #e2e8f0;
+        color: #475569;
+        white-space: nowrap;
+    }
+    .badge.ready {
+        background: #dcfce7;
+        color: #166534;
+    }
+    .badge.printing {
+        background: #fef3c7;
+        color: #92400e;
+    }
+    .pcard-temps {
+        display: flex;
+        gap: 12px;
+        font-size: 12px;
+        color: #64748b;
+    }
+    .progress-wrap {
+        height: 6px;
+        border-radius: 999px;
+        background: #fde68a;
+        overflow: hidden;
+    }
+    .progress-fill {
+        height: 100%;
+        background: #d97706;
+        border-radius: 999px;
+    }
+    .print-meta {
+        display: flex;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 11.5px;
+        color: #78350f;
+    }
+    .pfile {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .pleft {
+        font-weight: 700;
+        white-space: nowrap;
+    }
+    .admin-row {
+        display: flex;
+        gap: 10px;
+        border-top: 1px solid #e2e8f0;
+        padding-top: 6px;
+        margin-top: 2px;
+    }
+    .link-btn {
+        background: none;
+        border: none;
+        padding: 0;
+        font-size: 12px;
+        font-weight: 600;
+        color: #207770;
+        cursor: pointer;
+    }
+    .link-btn.danger {
+        color: #b91c1c;
+    }
+    .edit-fields {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+    }
+    .edit-fields input {
+        padding: 5px 8px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        font-size: 12.5px;
+    }
+    .edit-actions {
+        display: flex;
+        gap: 6px;
+    }
+    .btn-save {
+        padding: 5px 12px;
+        background: #2c772d;
+        color: white;
+        border: none;
+        border-radius: 6px;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .btn-cancel {
+        padding: 5px 12px;
+        background: #e2e8f0;
+        color: #334155;
+        border: none;
+        border-radius: 6px;
+        font-size: 12.5px;
+        cursor: pointer;
+    }
+    .err {
+        color: #b91c1c;
+        font-size: 12px;
+    }
+</style>
