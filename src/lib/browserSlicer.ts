@@ -42,6 +42,7 @@ export interface SliceOverrides {
     infillPercent: number;
     infillPattern: string;
     primeMode: PrimeMode;
+    slowFirstLayer: boolean;
     supports: boolean;
     supportStyle: SupportStyle;
     brim: boolean;
@@ -311,9 +312,8 @@ export async function sliceInBrowser(
         support_style: overrides.supportStyle === 'tree' ? 'tree' : 'grid',
         brim_width: overrides.brim ? Math.max(6, Number(profile.params.brim_width ?? 0) || 6) : 0,
         wall_loops: overrides.strongWalls ? Math.max(4, baseWallLoops + 1) : baseWallLoops,
-        // Første lag holdes alltid trygt og rolig for godt feste; hastighet kan ikke økes av barna.
-        first_layer_speed: 25,
-        initial_layer_infill_speed: 30,
+        first_layer_speed: overrides.slowFirstLayer ? 25 : 60,
+        initial_layer_infill_speed: overrides.slowFirstLayer ? 30 : 60,
         z_hop: overrides.zHop ? 0.4 : 0,
     };
 

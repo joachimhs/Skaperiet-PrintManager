@@ -30,6 +30,7 @@
     let infillPercent = 10;
     let infillPattern = 'honeycomb';
     let primeMode: PrimeMode = 'line';
+    let slowFirstLayer = true;
     let supports = false;
     let supportStyle: SupportStyle = 'grid';
     let brim = false;
@@ -498,6 +499,7 @@
                     infillPercent,
                     infillPattern,
                     primeMode,
+                    slowFirstLayer,
                     supports,
                     supportStyle,
                     brim,
@@ -990,6 +992,10 @@
                 </div>
 
                 <div class="toggles-box">
+                    <label class="toggle-row full-span" title="Printer første lag roligere (25 mm/s) for bedre feste mot byggeplaten">
+                        <input type="checkbox" bind:checked={slowFirstLayer} on:change={markDirty} />
+                        <span><strong>Nøyaktig 1. lag (tregere)</strong></span>
+                    </label>
                     <label class="toggle-row" title="Holder oppe deler som stikker ut">
                         <input type="checkbox" bind:checked={supports} on:change={markDirty} />
                         <span><strong>Støtte</strong></span>
@@ -1036,22 +1042,6 @@
                     </div>
                 {/if}
 
-                <button
-                    type="button"
-                    class="btn-slice"
-                    class:dirty={sliceDirty}
-                    disabled={slicing}
-                    on:click={runSlice}
-                >
-                    {#if slicing}
-                        Slicer … {progressPct > 0 ? `(${progressPct}%)` : ''}
-                    {:else if sliceDirty}
-                        ↻ Oppdater forhåndsvisning (Slice på nytt)
-                    {:else}
-                        ↻ Slice på nytt
-                    {/if}
-                </button>
-
                 {#if sliceError}
                     <div class="alert error">{sliceError}</div>
                 {/if}
@@ -1073,7 +1063,25 @@
                             <strong>{sliceResult.layerCount}</strong>
                         </div>
                     </div>
+                {/if}
 
+                <button
+                    type="button"
+                    class="btn-slice"
+                    class:dirty={sliceDirty}
+                    disabled={slicing}
+                    on:click={runSlice}
+                >
+                    {#if slicing}
+                        Slicer … {progressPct > 0 ? `(${progressPct}%)` : ''}
+                    {:else if sliceDirty}
+                        ↻ Oppdater forhåndsvisning (Slice på nytt)
+                    {:else}
+                        ↻ Slice på nytt
+                    {/if}
+                </button>
+
+                {#if sliceResult}
                     <div class="field">
                         <label for="pm-printer-select">Velg ledig skriver</label>
                         {#if availablePrinters.length > 0}
@@ -1607,11 +1615,11 @@
         line-height: 1.25;
         color: #0f172a;
     }
+    .toggle-row.full-span {
+        grid-column: 1 / -1;
+    }
     .toggle-row input {
         margin-top: 2px;
-    }
-    .toggle-row small {
-        display: none;
     }
     .btn-primary,
     .btn-secondary,
