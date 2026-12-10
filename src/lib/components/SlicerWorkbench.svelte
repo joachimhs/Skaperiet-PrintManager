@@ -3,6 +3,7 @@
     import * as THREE from 'three';
     import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     import { saveAs } from 'file-saver';
+    import { createRenderer } from '$lib/webgl';
     import { printers, uploadedFiles, fetchUploadedFiles } from '$lib/stores/printerStore';
     import {
         prepareStlBuffer,
@@ -52,6 +53,7 @@
     let sliceResult: SliceOutcome | null = null;
     let sliceDirty = false;
     let sliceError = '';
+    let webglError = false;
 
     let visibleLayer = 1;
     let singleLayerOnly = false;
@@ -82,32 +84,41 @@
     let controls: OrbitControls | null = null;
     let modelGroup: THREE.Group | null = null;
     let layersGroup: THREE.Group | null = null;
+    let plateMat: THREE.MeshBasicMaterial | null = null;
+    let lightGrid: THREE.GridHelper | null = null;
+    let darkGrid: THREE.GridHelper | null = null;
     let layerLines: THREE.LineSegments[] = [];
     let rafId: number | null = null;
     let resizeObs: ResizeObserver | null = null;
 
+    // Høykontrast rolle-farger mot mørk bakgrunn i slicet visning:
     const ROLE_COLORS: Record<number, [number, number, number]> = {
-        0: [0.96, 0.45, 0.09], // ytre vegg (oransje)
-        1: [0.23, 0.51, 0.96], // indre vegg (blå)
-        2: [0.13, 0.77, 0.37], // infill (grønn)
-        3: [0.92, 0.70, 0.03], // topp/bunn (gul)
-        4: [0.66, 0.33, 0.97], // støtte (lilla)
+        0: [1.0, 0.48, 0.16],  // ytre vegg (sterk oransje)
+        1: [0.22, 0.74, 0.97], // indre vegg (klar cyan/blå)
+        2: [0.29, 0.87, 0.50], // infill (klar grønn)
+        3: [0.98, 0.80, 0.08], // topp/bunn (sterk gul)
+        4: [0.75, 0.52, 0.99], // støtte (lys lilla)
     };
-    const DEFAULT_COLOR: [number, number, number] = [0.23, 0.51, 0.96];
+    const DEFAULT_COLOR: [number, number, number] = [0.22, 0.74, 0.97];
 
     function initViewer() {
         if (!canvasHost || renderer) return;
+        const created = createRenderer({ antialias: true });
+        if (!created) {
+            webglError = true;
+            return;
+        }
+
         const w = Math.max(canvasHost.clientWidth, 320);
         const h = Math.max(canvasHost.clientHeight, 360);
 
         scene = new THREE.Scene();
-        scene.background = new THREE.Color(0xf8fafc);
+        scene.background = new THREE.Color(viewMode === 'sliced' ? 0x0f172a : 0xf8fafc);
 
         camera = new THREE.PerspectiveCamera(40, w / h, 0.5, 2500);
         camera.position.set(140, 120, 150);
 
-        renderer = new THREE.WebGLRenderer({ antialias: true });
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer = created;
         renderer.setSize(w, h);
         canvasHost.appendChild(renderer.domElement);
 
@@ -124,10 +135,10 @@
         dir2.position.set(-120, 100, -100);
         scene.add(dir2);
 
-        // Neptune 4 byggeplate (235×235 mm)
+        // Neptune 4 byggeplate (235×235 mm) — bytter farge mellom lys STL-visning og mørk høykontrast slicer-visning
         const plateGeo = new THREE.PlaneGeometry(235, 235);
-        const plateMat = new THREE.MeshBasicMaterial({
-            color: 0xffffff,
+        plateMat = new THREE.MeshBasicMaterial({
+            color: viewMode === 'sliced' ? 0x1e293b : 0xffffff,
             side: THREE.DoubleSide,
         });
         const plate = new THREE.Mesh(plateGeo, plateMat);
@@ -135,8 +146,12 @@
         plate.position.y = -0.15;
         scene.add(plate);
 
-        const grid = new THREE.GridHelper(235, 24, 0x94a3b8, 0xe2e8f0);
-        scene.add(grid);
+        lightGrid = new THREE.GridHelper(235, 24, 0x94a3b8, 0xe2e8f0);
+        darkGrid = new THREE.GridHelper(235, 24, 0x475569, 0x283548);
+        lightGrid.visible = viewMode !== 'sliced';
+        darkGrid.visible = viewMode === 'sliced';
+        scene.add(lightGrid);
+        scene.add(darkGrid);
 
         modelGroup = new THREE.Group();
         layersGroup = new THREE.Group();
@@ -229,7 +244,11 @@
             const geom = new THREE.BufferGeometry();
             geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
             geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-            const mat = new THREE.LineBasicMaterial({ vertexColors: true });
+            const mat = new THREE.LineBasicMaterial({
+                vertexColors: true,
+                transparent: true,
+                opacity: 1,
+            });
             const lines = new THREE.LineSegments(geom, mat);
             layersGroup.add(lines);
             layerLines.push(lines);
@@ -239,15 +258,24 @@
     }
 
     $: if (modelGroup && layersGroup) {
-        modelGroup.visible = viewMode === 'model';
-        layersGroup.visible = viewMode === 'sliced';
+        const isSliced = viewMode === 'sliced';
+        modelGroup.visible = !isSliced;
+        layersGroup.visible = isSliced;
+        if (scene) scene.background = new THREE.Color(isSliced ? 0x0f172a : 0xf8fafc);
+        if (plateMat) plateMat.color.setHex(isSliced ? 0x1e293b : 0xffffff);
+        if (lightGrid) lightGrid.visible = !isSliced;
+        if (darkGrid) darkGrid.visible = isSliced;
     }
 
     $: {
         const cap = visibleLayer;
         const onlyOne = singleLayerOnly;
         for (let i = 0; i < layerLines.length; i++) {
-            layerLines[i].visible = onlyOne ? i === cap - 1 : i < cap;
+            const line = layerLines[i];
+            const isTop = i === cap - 1;
+            line.visible = onlyOne ? isTop : i < cap;
+            const mat = line.material as THREE.LineBasicMaterial;
+            mat.opacity = isTop || onlyOne ? 1.0 : 0.45;
         }
     }
 
@@ -573,7 +601,7 @@
                     </div>
                 {/if}
 
-                <div class="canvas-wrap" bind:this={canvasHost}>
+                <div class="canvas-wrap" class:dark-canvas={viewMode === 'sliced'} bind:this={canvasHost}>
                     {#if slicing}
                         <div class="canvas-overlay">
                             <div class="spinner" aria-hidden="true"></div>
@@ -581,6 +609,10 @@
                                 {slicePhase === 'load' ? 'Laster slicer' : 'Slicer modell'} …
                                 {#if progressPct > 0}({progressPct}%){/if}
                             </span>
+                        </div>
+                    {:else if webglError}
+                        <div class="canvas-overlay">
+                            <span>Kunne ikke starte 3D-visning (WebGL mangler). Du kan fortsatt slice og skrive ut.</span>
                         </div>
                     {/if}
                 </div>
@@ -1102,10 +1134,16 @@
         align-items: center;
         justify-content: center;
         gap: 10px;
+        padding: 16px;
+        text-align: center;
         font-size: 14px;
         font-weight: 600;
         color: #334155;
         z-index: 2;
+    }
+    .canvas-wrap.dark-canvas .canvas-overlay {
+        background: rgba(15, 23, 42, 0.82);
+        color: #e2e8f0;
     }
     .layer-bar {
         background: #ffffff;
@@ -1172,11 +1210,11 @@
         height: 9px;
         border-radius: 50%;
     }
-    .dot.wall-out { background: #f57317; }
-    .dot.wall-in { background: #3b82f6; }
-    .dot.infill { background: #22c55e; }
-    .dot.top { background: #eab308; }
-    .dot.support { background: #a855f7; }
+    .dot.wall-out { background: #ff7b29; }
+    .dot.wall-in { background: #38bdf8; }
+    .dot.infill { background: #4ade80; }
+    .dot.top { background: #facc15; }
+    .dot.support { background: #c084fc; }
 
     .controls-col {
         padding: 16px;

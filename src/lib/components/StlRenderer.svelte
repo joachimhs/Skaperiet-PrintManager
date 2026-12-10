@@ -5,6 +5,7 @@
     import { OrbitControls } from "three/examples/jsm/controls/OrbitControls";
     import { FontLoader } from "three/examples/jsm/loaders/FontLoader";
     import { TextGeometry } from "three/examples/jsm/geometries/TextGeometry";
+    import { createRenderer } from "$lib/webgl";
 
     export let stlUrl;   // URL to load the STL file from
     export let stlFile;  // File object to load the STL file from
@@ -84,7 +85,8 @@
             1000
         );
 
-        const renderer = new THREE.WebGLRenderer({antialias: true});
+        const renderer = createRenderer({ antialias: true });
+        if (!renderer) return;
         renderer.setSize(container.clientWidth, container.clientHeight);
         renderer.setClearColor(0xffffff, 1); // Set background color to white
         container.appendChild(renderer.domElement);

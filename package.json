@@ -22,11 +22,11 @@
 	},
 	"dependencies": {
 		"@rollup/plugin-node-resolve": "^15.2.3",
+		"file-saver": "^2.0.5",
 		"formidable": "^3.5.1",
 		"rollup-plugin-polyfill-node": "^0.13.0",
-		"three": "^0.167.1",
-		"three-slicer": "^0.4.5",
-		"file-saver": "^2.0.5"
+		"three": "0.162.0",
+		"three-slicer": "^0.4.5"
 	},
 	"type": "module"
 }

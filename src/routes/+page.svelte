@@ -8,7 +8,6 @@
     } from '$lib/stores/printerStore';
     import { onMount, onDestroy } from 'svelte';
     import LoginModal from '$lib/components/LoginModal.svelte';
-    import PrinterSummary from '$lib/components/PrinterSummary.svelte';
     import PrinterStatusBar from '$lib/components/PrinterStatusBar.svelte';
     import SlicerWorkbench from '$lib/components/SlicerWorkbench.svelte';
 
@@ -62,7 +61,6 @@
     </div>
 
     <div class="page-content">
-        <PrinterSummary />
         <PrinterStatusBar bind:selectedPrinterName />
         <SlicerWorkbench bind:selectedPrinterName />
     </div>

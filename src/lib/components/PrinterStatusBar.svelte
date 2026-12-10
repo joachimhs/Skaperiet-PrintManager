@@ -10,6 +10,16 @@
 
     export let selectedPrinterName: string = '';
 
+    $: free = $printers.filter((p) => p.state?.text === 'Operational');
+    $: printing = $printers.filter((p) => p.state?.text === 'Printing');
+    $: unavailable = $printers.filter(
+        (p) => p.state?.text !== 'Operational' && p.state?.text !== 'Printing',
+    );
+    $: nextDone = printing
+        .map((printer) => ({ printer, minutes: minutesLeft(printer) }))
+        .filter((c): c is { printer: Printer; minutes: number } => c.minutes !== null)
+        .sort((a, b) => a.minutes - b.minutes)[0];
+
     // Velg første ledige skriver automatisk hvis ingen gyldig skriver er valgt ennå.
     $: {
         const current = $printers.find((p) => p.printer === selectedPrinterName);
@@ -102,7 +112,33 @@
 
 <section class="printer-bar-section" aria-label="Status på 3D-skrivere">
     <div class="bar-header">
-        <h2>Velg 3D-skriver</h2>
+        <div class="bar-title-group">
+            <h2>3D-skrivere</h2>
+            {#if $printers.length === 0}
+                <span class="stat-pill muted">Henter status …</span>
+            {:else}
+                <div class="summary-pills" aria-label="Oppsummering av skriverstatus">
+                    <span class="stat-pill" class:good={free.length > 0} class:muted={free.length === 0}>
+                        <strong>{free.length}/{ $printers.length }</strong> ledige
+                    </span>
+                    {#if free.length === 0 && nextDone}
+                        <span class="stat-pill warn">
+                            Neste ledig om <strong>{formatMin(nextDone.minutes)}</strong> (#{nextDone.printer.number})
+                        </span>
+                    {/if}
+                    {#if printing.length > 0}
+                        <span class="stat-pill warn">
+                            <strong>{printing.length}</strong> skriver ut
+                        </span>
+                    {/if}
+                    {#if unavailable.length > 0}
+                        <span class="stat-pill bad">
+                            <strong>{unavailable.length}</strong> frakoblet
+                        </span>
+                    {/if}
+                </div>
+            {/if}
+        </div>
         {#if $isAdmin}
             <button
                 type="button"
@@ -235,9 +271,17 @@
     }
     .bar-header {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
+        gap: 8px;
         margin-bottom: 10px;
+    }
+    .bar-title-group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
     }
     .bar-header h2 {
         margin: 0;
@@ -245,6 +289,43 @@
         font-weight: 700;
         color: #1e293b;
         text-align: left;
+    }
+    .summary-pills {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+    }
+    .stat-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 12.5px;
+        background: #e2e8f0;
+        color: #334155;
+        border: 1px solid #cbd5e1;
+    }
+    .stat-pill.good {
+        background: #dcfce7;
+        color: #166534;
+        border-color: #bbf7d0;
+    }
+    .stat-pill.warn {
+        background: #fef3c7;
+        color: #92400e;
+        border-color: #fde68a;
+    }
+    .stat-pill.bad {
+        background: #fee2e2;
+        color: #991b1b;
+        border-color: #fecaca;
+    }
+    .stat-pill.muted {
+        background: #f1f5f9;
+        color: #64748b;
+        border-color: #e2e8f0;
     }
     .add-btn {
         padding: 6px 12px;
