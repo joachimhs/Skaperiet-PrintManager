@@ -133,11 +133,28 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
         const nozzleDiameter = parseNum(ini.nozzle_diameter, 0.4);
         const filamentDiameter = parseNum(ini.filament_diameter, 1.75);
         const wallLoops = Math.max(1, Math.round(parseNum(ini.perimeters, 3)));
+        const topShellLayers = Math.max(2, Math.round(parseNum(ini.top_solid_layers, 5)));
+        const bottomShellLayers = Math.max(2, Math.round(parseNum(ini.bottom_solid_layers, 4)));
         const nozzleTemp = Math.round(parseNum(ini.temperature, 215));
         const firstLayerNozzleTemp = Math.round(parseNum(ini.first_layer_temperature, nozzleTemp));
         const bedTemp = Math.round(parseNum(ini.bed_temperature, 65));
         const firstLayerBedTemp = Math.round(parseNum(ini.first_layer_bed_temperature, bedTemp));
         const bed = parseBedSize(ini.bed_shape);
+
+        // Neptune 4-hastigheter fra profile*.ini (med trygt, tregt 1. lag)
+        const innerWallSpeed = Math.round(parseNum(ini.perimeter_speed, 200));
+        const extRaw = ini.external_perimeter_speed?.trim() ?? '';
+        const outerWallSpeed = extRaw.endsWith('%')
+            ? Math.round((innerWallSpeed * parseNum(extRaw, 60)) / 100)
+            : Math.round(parseNum(extRaw, 120));
+        const sparseInfillSpeed = Math.round(parseNum(ini.infill_speed, 250));
+        const solidInfillSpeed = Math.round(parseNum(ini.solid_infill_speed, 250));
+        const topSurfaceSpeed = Math.round(parseNum(ini.top_solid_infill_speed, 125));
+        const travelSpeed = Math.round(parseNum(ini.travel_speed, 250));
+        const retractLength = parseNum(ini.retract_length, 0.8);
+        const retractSpeed = Math.round(parseNum(ini.retract_speed, 40));
+        const fanSpeed = Math.round(parseNum(ini.max_fan_speed, 60));
+        const closeFanFirstLayers = Math.round(parseNum(ini.disable_fan_first_layers, 3));
 
         result.push({
             id: meta.id,
@@ -155,6 +172,8 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
                 first_layer_height: firstLayerHeight,
                 line_width: parseNum(ini.extrusion_width, 0.45),
                 wall_loops: wallLoops,
+                top_shell_layers: topShellLayers,
+                bottom_shell_layers: bottomShellLayers,
                 infill_density: infillPercent / 100,
                 sparse_infill_pattern: infillPattern,
                 nozzle_diameter: nozzleDiameter,
@@ -163,6 +182,22 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
                 nozzle_temperature_initial_layer: firstLayerNozzleTemp,
                 bed_temperature: bedTemp,
                 bed_temperature_initial_layer: firstLayerBedTemp,
+                print_speed: outerWallSpeed,
+                inner_wall_speed: innerWallSpeed,
+                sparse_infill_speed: sparseInfillSpeed,
+                internal_solid_infill_speed: solidInfillSpeed,
+                top_surface_speed: topSurfaceSpeed,
+                travel_speed: travelSpeed,
+                first_layer_speed: 25,
+                initial_layer_infill_speed: 30,
+                retract_length: retractLength,
+                retract_speed: retractSpeed,
+                z_hop: 0,
+                fan_speed: fanSpeed,
+                close_fan_the_first_x_layers: closeFanFirstLayers,
+                machine_max_accel_xy: 5000,
+                machine_accel_print: 3000,
+                machine_accel_travel: 5000,
                 enable_support: supports,
                 brim_width: brimWidth,
                 bed_width: bed.width,

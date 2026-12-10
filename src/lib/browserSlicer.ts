@@ -43,8 +43,8 @@ export interface SliceOverrides {
     primeMode: PrimeMode;
     supports: boolean;
     brim: boolean;
-    slowFirstLayer: boolean;
     strongWalls: boolean;
+    zHop: boolean;
 }
 
 /**
@@ -99,12 +99,86 @@ export interface PreparedStl {
 }
 
 /**
- * Leser vilkårlig STL (binær eller ASCII), skalerer den, sentrerer X/Y rundt origo
- * og legger bunnen på Z = 0 — klart både for 3D-forhåndsvisning og `three-slicer`.
+ * Klipper bort all geometri under `cutZ` (i Z-opp STL-rom) ved hjelp av
+ * Sutherland–Hodgman-klipping per trekant, slik at modellen får en helt flat
+ * bunn ved `Z = cutZ` (som deretter legges på `Z = 0`).
  */
-export function prepareStlBuffer(rawBuffer: ArrayBuffer, scalePercent: number): PreparedStl {
+function clipGeometryBelowZ(source: THREE.BufferGeometry, cutZ: number): THREE.BufferGeometry {
+    const nonIndexed = source.index ? source.toNonIndexed() : source;
+    const pos = nonIndexed.getAttribute('position');
+    const out: number[] = [];
+
+    const lerp = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ];
+
+    for (let i = 0; i < pos.count; i += 3) {
+        const pts: [[number, number, number], [number, number, number], [number, number, number]] = [
+            [pos.getX(i), pos.getY(i), pos.getZ(i)],
+            [pos.getX(i + 1), pos.getY(i + 1), pos.getZ(i + 1)],
+            [pos.getX(i + 2), pos.getY(i + 2), pos.getZ(i + 2)],
+        ];
+        const a0 = pts[0][2] >= cutZ;
+        const a1 = pts[1][2] >= cutZ;
+        const a2 = pts[2][2] >= cutZ;
+        const nAbove = (a0 ? 1 : 0) + (a1 ? 1 : 0) + (a2 ? 1 : 0);
+        if (nAbove === 0) continue;
+        if (nAbove === 3) {
+            out.push(
+                pts[0][0], pts[0][1], pts[0][2] - cutZ,
+                pts[1][0], pts[1][1], pts[1][2] - cutZ,
+                pts[2][0], pts[2][1], pts[2][2] - cutZ,
+            );
+            continue;
+        }
+        const poly: Array<[number, number, number]> = [];
+        for (let k = 0; k < 3; k++) {
+            const a = pts[k];
+            const b = pts[(k + 1) % 3];
+            const aIn = a[2] >= cutZ;
+            const bIn = b[2] >= cutZ;
+            if (aIn) poly.push(a);
+            if (aIn !== bIn) {
+                const t = (cutZ - a[2]) / (b[2] - a[2]);
+                poly.push(lerp(a, b, t));
+            }
+        }
+        if (poly.length >= 3) {
+            out.push(
+                poly[0][0], poly[0][1], poly[0][2] - cutZ,
+                poly[1][0], poly[1][1], poly[1][2] - cutZ,
+                poly[2][0], poly[2][1], poly[2][2] - cutZ,
+            );
+        }
+        if (poly.length === 4) {
+            out.push(
+                poly[0][0], poly[0][1], poly[0][2] - cutZ,
+                poly[2][0], poly[2][1], poly[2][2] - cutZ,
+                poly[3][0], poly[3][1], poly[3][2] - cutZ,
+            );
+        }
+    }
+
+    if (nonIndexed !== source) nonIndexed.dispose();
+    const clipped = new THREE.BufferGeometry();
+    clipped.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
+    return clipped;
+}
+
+/**
+ * Leser vilkårlig STL (binær eller ASCII), skalerer den, sentrerer X/Y rundt origo,
+ * kutter eventuelt bunnen ved `cutBottomMm`, og legger bunnen på Z = 0 — klart både
+ * for 3D-forhåndsvisning og `three-slicer`.
+ */
+export function prepareStlBuffer(
+    rawBuffer: ArrayBuffer,
+    scalePercent: number,
+    cutBottomMm = 0,
+): PreparedStl {
     const loader = new STLLoader();
-    const geom = loader.parse(rawBuffer);
+    let geom = loader.parse(rawBuffer);
     const factor = Math.max(0.1, Math.min(4.0, (Number(scalePercent) || 100) / 100));
     if (Math.abs(factor - 1) > 1e-4) {
         geom.scale(factor, factor, factor);
@@ -117,6 +191,18 @@ export function prepareStlBuffer(rawBuffer: ArrayBuffer, scalePercent: number): 
     const minZ = bb.min.z;
     // STL er Z-opp: sentrer X/Y rundt 0, legg bunnen i Z = 0.
     geom.translate(-cx, -cy, -minZ);
+
+    const safeCut = Math.max(0, Number(cutBottomMm) || 0);
+    if (safeCut > 0.01) {
+        const clipped = clipGeometryBelowZ(geom, safeCut);
+        if (clipped.getAttribute('position').count >= 3) {
+            geom.dispose();
+            geom = clipped;
+        } else {
+            clipped.dispose();
+        }
+    }
+
     geom.computeBoundingBox();
     geom.computeVertexNormals();
 
@@ -222,13 +308,10 @@ export async function sliceInBrowser(
         enable_support: overrides.supports,
         brim_width: overrides.brim ? Math.max(6, Number(profile.params.brim_width ?? 0) || 6) : 0,
         wall_loops: overrides.strongWalls ? Math.max(4, baseWallLoops + 1) : baseWallLoops,
-        ...(overrides.slowFirstLayer
-            ? {
-                  initial_layer_speed: 20,
-                  initial_layer_infill_speed: 25,
-                  initial_layer_travel_speed: 80,
-              }
-            : {}),
+        // Første lag holdes alltid trygt og rolig for godt feste; hastighet kan ikke økes av barna.
+        first_layer_speed: 25,
+        initial_layer_infill_speed: 30,
+        z_hop: overrides.zHop ? 0.4 : 0,
     };
 
     const gcodeChunks: string[] = [];

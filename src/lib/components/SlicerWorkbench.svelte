@@ -19,21 +19,39 @@
 
     export let selectedPrinterName: string = '';
 
-    // ── Profiler hentet fra /api/slicer-profiles ─────────────────────────────
-    let profiles: SlicerProfile[] = [];
-    let selectedProfileId = '';
-    $: selectedProfile = profiles.find((p) => p.id === selectedProfileId) ?? profiles[0] ?? null;
+    // ── Hurtigvalg (erstatter lang profilliste — beholder Neptune 4-base under) ──
+    interface QuickPreset {
+        id: string;
+        label: string;
+        hint: string;
+        layerHeightMm: number;
+        infillPercent: number;
+        supports: boolean;
+        brim: boolean;
+    }
 
-    // ── Enkle overstyringer ──────────────────────────────────────────────────
+    const QUICK_PRESETS: QuickPreset[] = [
+        { id: 'standard', label: 'Standard', hint: 'Vanlig utskrift', layerHeightMm: 0.2, infillPercent: 10, supports: false, brim: false },
+        { id: 'brim', label: 'Med feste', hint: 'Legger på brim', layerHeightMm: 0.2, infillPercent: 10, supports: false, brim: true },
+        { id: 'support', label: 'Med støtte', hint: 'For overheng', layerHeightMm: 0.2, infillPercent: 10, supports: true, brim: false },
+        { id: 'fast', label: 'Rask / stor', hint: '5% fyll, 0,28 mm', layerHeightMm: 0.28, infillPercent: 5, supports: false, brim: false },
+    ];
+
+    let profiles: SlicerProfile[] = [];
+    $: baseProfile = profiles[0] ?? null;
+    let activePresetId = 'standard';
+
+    // ── Enkle overstyringer (barna kan ikke skru opp hastigheten) ────────────
     let scalePercent = 100;
+    let baseCutMm = 0;
     let layerHeightMm = 0.2;
     let infillPercent = 10;
     let infillPattern = 'honeycomb';
     let primeMode: PrimeMode = 'line';
     let supports = false;
     let brim = false;
-    let slowFirstLayer = true;
     let strongWalls = false;
+    let zHop = false;
 
     $: activeInfillPattern =
         INFILL_PATTERNS.find((p) => p.id === infillPattern) ?? INFILL_PATTERNS[0];
@@ -48,7 +66,7 @@
     let rawStlBuffer: ArrayBuffer | null = null;
     let prepared: PreparedStl | null = null;
 
-    let viewMode: 'model' | 'sliced' = 'model';
+    let viewMode: 'model' | 'sliced' | 'first-layer' = 'model';
     let slicing = false;
     let slicePhase: 'load' | 'slice' = 'slice';
     let progressPct = 0;
@@ -95,13 +113,14 @@
     let rafId: number | null = null;
     let resizeObs: ResizeObserver | null = null;
 
-    // Høykontrast rolle-farger mot mørk bakgrunn (three-slicer koding: 0 = travel, 1 = vegger, 2 = infill, 3 = topp/bunn, 4 = skirt/brim, 5 = støtte):
+    // Maksimalt distinkte høykontrastfarger mot mørk bakgrunn:
+    // (three-slicer koding: 0 = travel, 1 = vegger, 2 = infill, 3 = topp/bunn, 4 = skirt/brim, 5 = støtte)
     const ROLE_COLORS: Record<number, [number, number, number]> = {
-        1: [1.0, 0.48, 0.16],  // vegger (sterk oransje)
-        2: [0.29, 0.87, 0.50], // infill (klar grønn)
-        3: [0.98, 0.80, 0.08], // topp/bunn (sterk gul)
-        4: [0.22, 0.74, 0.97], // skirt / brim (klar cyan/blå)
-        5: [0.75, 0.52, 0.99], // støtte (lys lilla)
+        1: [1.0, 0.23, 0.42],  // vegger (korallrød #ff3b6b)
+        2: [0.13, 0.90, 0.41], // infill (klar grønn #22e568)
+        3: [1.0, 0.84, 0.04],  // topp/bunn (knallgul #ffd60a)
+        4: [0.0, 0.83, 1.0],   // skirt / brim (elektrisk cyan #00d4ff)
+        5: [0.70, 0.40, 1.0],  // støtte (klar lilla #b366ff)
     };
     const DEFAULT_COLOR: [number, number, number] = [0.38, 0.65, 0.98];
     const TRAVEL_COLOR: [number, number, number] = [0.58, 0.64, 0.72];
@@ -203,6 +222,8 @@
         }
     }
 
+    let lastSlicedBox: THREE.Box3 | null = null;
+
     function frameBox(box: THREE.Box3) {
         if (!camera || !controls || box.isEmpty()) return;
         const center = box.getCenter(new THREE.Vector3());
@@ -211,6 +232,32 @@
         controls.target.copy(center);
         camera.position.set(center.x + dist * 0.72, center.y + dist * 0.65, center.z + dist * 0.72);
         controls.update();
+    }
+
+    function frameTopDown(box: THREE.Box3 | null) {
+        if (!camera || !controls) return;
+        const center = box && !box.isEmpty() ? box.getCenter(new THREE.Vector3()) : new THREE.Vector3(0, 0, 0);
+        const size = box && !box.isEmpty() ? box.getSize(new THREE.Vector3()) : new THREE.Vector3(80, 10, 80);
+        const dist = Math.max(size.x, size.z, 45) * 1.65;
+        controls.target.set(center.x, 0.2, center.z);
+        // Liten Z-offset så OrbitControls unngår gimbal lock rett over polen
+        camera.position.set(center.x, dist, center.z + 0.01);
+        controls.update();
+    }
+
+    function selectViewMode(mode: 'model' | 'sliced' | 'first-layer') {
+        viewMode = mode;
+        if (mode === 'first-layer') {
+            visibleLayer = 1;
+            singleLayerOnly = true;
+            frameTopDown(lastSlicedBox);
+        } else if (mode === 'sliced') {
+            singleLayerOnly = false;
+            if (sliceResult) {
+                visibleLayer = Math.max(1, sliceResult.layers.length || sliceResult.layerCount);
+            }
+            if (lastSlicedBox && !lastSlicedBox.isEmpty()) frameBox(lastSlicedBox);
+        }
     }
 
     let hasFramedModel = false;
@@ -310,6 +357,7 @@
             }
         }
 
+        lastSlicedBox = box.isEmpty() ? null : box.clone();
         if (shouldFrame && !box.isEmpty()) {
             frameBox(box);
             hasFramedModel = true;
@@ -317,7 +365,7 @@
     }
 
     $: if (modelGroup && layersGroup) {
-        const isSliced = viewMode === 'sliced';
+        const isSliced = viewMode === 'sliced' || viewMode === 'first-layer';
         modelGroup.visible = !isSliced;
         layersGroup.visible = isSliced;
         if (scene) scene.background = new THREE.Color(isSliced ? 0x0f172a : 0xf8fafc);
@@ -346,18 +394,13 @@
         }
     }
 
-    // ── Profil- og filhåndtering ─────────────────────────────────────────────
-    function applyProfileDefaults(p: SlicerProfile | undefined) {
-        if (!p?.defaults) return;
-        layerHeightMm = p.defaults.layerHeightMm;
-        infillPercent = p.defaults.infillPercent;
-        if (p.defaults.infillPattern) infillPattern = p.defaults.infillPattern;
-        supports = p.defaults.supports;
-        brim = p.defaults.brim;
-    }
-
-    function handleProfileChange() {
-        applyProfileDefaults(selectedProfile ?? undefined);
+    // ── Hurtigvalg og filhåndtering ──────────────────────────────────────────
+    function applyQuickPreset(preset: QuickPreset) {
+        activePresetId = preset.id;
+        layerHeightMm = preset.layerHeightMm;
+        infillPercent = preset.infillPercent;
+        supports = preset.supports;
+        brim = preset.brim;
         if (sliceResult) sliceDirty = true;
     }
 
@@ -365,6 +408,7 @@
         const raw = Number((e.currentTarget as HTMLInputElement).value);
         if (!Number.isFinite(raw)) return;
         infillPercent = Math.max(0, Math.min(100, Math.round(raw)));
+        activePresetId = '';
         markDirty();
     }
 
@@ -376,6 +420,7 @@
         fileName = name;
         rawStlBuffer = buf;
         scalePercent = 100;
+        baseCutMm = 0;
         sliceResult = null;
         sliceDirty = false;
         sliceError = '';
@@ -391,13 +436,31 @@
 
     function rebuildPrepared(shouldFrame = false) {
         if (!rawStlBuffer) return;
-        prepared = prepareStlBuffer(rawStlBuffer, scalePercent);
+        prepared = prepareStlBuffer(rawStlBuffer, scalePercent, baseCutMm);
         renderModelMesh(prepared, shouldFrame);
     }
 
     function handleScaleInput() {
+        baseCutMm = 0;
         rebuildPrepared(false);
         if (sliceResult) sliceDirty = true;
+    }
+
+    async function startFromSelectedLayer() {
+        if (!sliceResult || !rawStlBuffer || visibleLayer <= 1 || slicing) return;
+        const prevLayer = sliceResult.layers[visibleLayer - 2];
+        const cutDelta = prevLayer ? prevLayer.z : (visibleLayer - 1) * layerHeightMm;
+        if (!Number.isFinite(cutDelta) || cutDelta <= 0) return;
+        baseCutMm = Math.round((baseCutMm + cutDelta) * 100) / 100;
+        rebuildPrepared(false);
+        await runSlice();
+    }
+
+    async function resetBaseCut() {
+        if (!rawStlBuffer || baseCutMm <= 0 || slicing) return;
+        baseCutMm = 0;
+        rebuildPrepared(false);
+        await runSlice();
     }
 
     async function handleFileSelect(file: File | undefined | null) {
@@ -437,7 +500,7 @@
     }
 
     async function runSlice() {
-        if (!prepared || !selectedProfile || slicing) return;
+        if (!prepared || !baseProfile || slicing) return;
         slicing = true;
         sliceError = '';
         sendFeedback = null;
@@ -447,7 +510,7 @@
         try {
             const outcome = await sliceInBrowser(
                 prepared.buffer,
-                selectedProfile,
+                baseProfile,
                 {
                     layerHeightMm,
                     infillPercent,
@@ -455,8 +518,8 @@
                     primeMode,
                     supports,
                     brim,
-                    slowFirstLayer,
                     strongWalls,
+                    zHop,
                 },
                 (done, total, phase) => {
                     slicePhase = phase;
@@ -465,10 +528,17 @@
             );
             sliceResult = outcome;
             sliceDirty = false;
-            visibleLayer = Math.max(1, outcome.layers.length || outcome.layerCount);
-            singleLayerOnly = false;
-            renderSlicedLayers(outcome, !hasFramedModel);
-            viewMode = 'sliced';
+            if (viewMode === 'first-layer') {
+                visibleLayer = 1;
+                singleLayerOnly = true;
+                renderSlicedLayers(outcome, false);
+                frameTopDown(lastSlicedBox);
+            } else {
+                visibleLayer = Math.max(1, outcome.layers.length || outcome.layerCount);
+                singleLayerOnly = false;
+                renderSlicedLayers(outcome, !hasFramedModel);
+                viewMode = 'sliced';
+            }
         } catch (err) {
             sliceError = err instanceof Error ? err.message : 'Slicing feilet.';
         } finally {
@@ -522,8 +592,6 @@
                 const data = await res.json();
                 if (Array.isArray(data.profiles) && data.profiles.length > 0) {
                     profiles = data.profiles;
-                    selectedProfileId = profiles[0].id;
-                    applyProfileDefaults(profiles[0]);
                 }
             }
         } catch (err) {
@@ -621,7 +689,7 @@
                             role="tab"
                             aria-selected={viewMode === 'model'}
                             class:active={viewMode === 'model'}
-                            on:click={() => (viewMode = 'model')}
+                            on:click={() => selectViewMode('model')}
                         >
                             3D-modell
                         </button>
@@ -631,9 +699,20 @@
                             aria-selected={viewMode === 'sliced'}
                             class:active={viewMode === 'sliced'}
                             disabled={!sliceResult}
-                            on:click={() => (viewMode = 'sliced')}
+                            on:click={() => selectViewMode('sliced')}
                         >
-                            Slicet (lag-for-lag)
+                            Slicet (lag)
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={viewMode === 'first-layer'}
+                            class:active={viewMode === 'first-layer'}
+                            disabled={!sliceResult}
+                            on:click={() => selectViewMode('first-layer')}
+                            title="Se rett ovenfra hvordan første lag ligger på byggeplaten"
+                        >
+                            1. lag (bunn)
                         </button>
                     </div>
 
@@ -671,7 +750,16 @@
                     </div>
                 {/if}
 
-                <div class="canvas-wrap" class:dark-canvas={viewMode === 'sliced'} bind:this={canvasHost}>
+                <div
+                    class="canvas-wrap"
+                    class:dark-canvas={viewMode === 'sliced' || viewMode === 'first-layer'}
+                    bind:this={canvasHost}
+                >
+                    {#if viewMode === 'first-layer' && sliceResult && !slicing}
+                        <div class="first-layer-banner">
+                            <strong>1. lag på byggeplaten (sett ovenfra)</strong> — ser bunnen liten ut? Skru på Brim eller velg et høyere lag og trykk «Start å print fra dette laget».
+                        </div>
+                    {/if}
                     {#if slicing}
                         <div class="canvas-overlay">
                             <div class="spinner" aria-hidden="true"></div>
@@ -687,14 +775,17 @@
                     {/if}
                 </div>
 
-                {#if sliceResult && viewMode === 'sliced' && sliceResult.layers.length > 0}
+                {#if sliceResult && (viewMode === 'sliced' || viewMode === 'first-layer') && sliceResult.layers.length > 0}
                     <div class="layer-bar">
                         <div class="layer-controls">
                             <button
                                 type="button"
                                 class="step-btn"
                                 disabled={visibleLayer <= 1}
-                                on:click={() => (visibleLayer = Math.max(1, visibleLayer - 1))}
+                                on:click={() => {
+                                    visibleLayer = Math.max(1, visibleLayer - 1);
+                                    if (viewMode === 'first-layer' && visibleLayer > 1) viewMode = 'sliced';
+                                }}
                                 aria-label="Forrige lag"
                             >
                                 −
@@ -704,21 +795,48 @@
                                 min="1"
                                 max={sliceResult.layers.length}
                                 bind:value={visibleLayer}
+                                on:input={() => {
+                                    if (viewMode === 'first-layer' && visibleLayer > 1) viewMode = 'sliced';
+                                }}
                                 aria-label="Velg lag"
                             />
                             <button
                                 type="button"
                                 class="step-btn"
                                 disabled={visibleLayer >= sliceResult.layers.length}
-                                on:click={() =>
-                                    (visibleLayer = Math.min(
+                                on:click={() => {
+                                    visibleLayer = Math.min(
                                         sliceResult ? sliceResult.layers.length : 1,
                                         visibleLayer + 1,
-                                    ))}
+                                    );
+                                    if (viewMode === 'first-layer' && visibleLayer > 1) viewMode = 'sliced';
+                                }}
                                 aria-label="Neste lag"
                             >
                                 +
                             </button>
+                        </div>
+                        <div class="layer-actions-row">
+                            <button
+                                type="button"
+                                class="btn-cut-layer"
+                                disabled={visibleLayer <= 1 || slicing}
+                                on:click={startFromSelectedLayer}
+                                title="Kutter bort alt under dette laget slik at figuren får flat bunn"
+                            >
+                                ✂ Start å print fra dette laget
+                            </button>
+                            {#if baseCutMm > 0}
+                                <span class="cut-badge">Kuttet {baseCutMm.toFixed(1)} mm</span>
+                                <button
+                                    type="button"
+                                    class="btn-reset-cut"
+                                    disabled={slicing}
+                                    on:click={resetBaseCut}
+                                >
+                                    Tilbakestill kutt
+                                </button>
+                            {/if}
                         </div>
                         <div class="layer-meta">
                             <span class="layer-count">
@@ -754,23 +872,21 @@
 
             <!-- Høyre: Enkle innstillinger, resultat og start utskrift -->
             <div class="controls-col">
-                {#if profiles.length > 0}
-                    <div class="field">
-                        <label for="pm-profile">Skriverprofil</label>
-                        <select
-                            id="pm-profile"
-                            bind:value={selectedProfileId}
-                            on:change={handleProfileChange}
-                        >
-                            {#each profiles as p (p.id)}
-                                <option value={p.id}>{p.name}</option>
-                            {/each}
-                        </select>
-                        {#if selectedProfile?.description}
-                            <p class="hint">{selectedProfile.description}</p>
-                        {/if}
+                <div class="field">
+                    <span class="field-label">Hurtigvalg</span>
+                    <div class="preset-row">
+                        {#each QUICK_PRESETS as preset (preset.id)}
+                            <button
+                                type="button"
+                                class:active={activePresetId === preset.id}
+                                title={preset.hint}
+                                on:click={() => applyQuickPreset(preset)}
+                            >
+                                {preset.label}
+                            </button>
+                        {/each}
                     </div>
-                {/if}
+                </div>
 
                 <div class="field">
                     <div class="label-row">
@@ -907,37 +1023,35 @@
                 </div>
 
                 <div class="toggles-box">
-                    <label class="toggle-row" title="Bedre feste mot byggeplaten">
+                    <label class="toggle-row" title="Holder oppe deler som stikker ut">
                         <input
                             type="checkbox"
-                            bind:checked={slowFirstLayer}
-                            on:change={markDirty}
+                            bind:checked={supports}
+                            on:change={() => {
+                                activePresetId = '';
+                                markDirty();
+                            }}
                         />
-                        <span>
-                            <strong>Tregere 1. lag</strong>
-                            <small>Bedre feste mot byggeplaten</small>
-                        </span>
-                    </label>
-                    <label class="toggle-row" title="Holder oppe deler som stikker ut">
-                        <input type="checkbox" bind:checked={supports} on:change={markDirty} />
-                        <span>
-                            <strong>Støtte</strong>
-                            <small>Holder oppe deler som stikker ut</small>
-                        </span>
+                        <span><strong>Støtte</strong></span>
                     </label>
                     <label class="toggle-row" title="Tynn kant rundt bunnen så den ikke løsner">
-                        <input type="checkbox" bind:checked={brim} on:change={markDirty} />
-                        <span>
-                            <strong>Brim (feste)</strong>
-                            <small>Tynn kant rundt bunnen så den ikke løsner</small>
-                        </span>
+                        <input
+                            type="checkbox"
+                            bind:checked={brim}
+                            on:change={() => {
+                                activePresetId = '';
+                                markDirty();
+                            }}
+                        />
+                        <span><strong>Brim (feste)</strong></span>
                     </label>
                     <label class="toggle-row" title="Tykkere yttervegger for mer holdbar figur">
                         <input type="checkbox" bind:checked={strongWalls} on:change={markDirty} />
-                        <span>
-                            <strong>Sterke vegger</strong>
-                            <small>Tykkere yttervegger for mer holdbar figur</small>
-                        </span>
+                        <span><strong>Sterke vegger</strong></span>
+                    </label>
+                    <label class="toggle-row" title="Løfter dysen litt ved forflytning så den ikke skraper borti figuren">
+                        <input type="checkbox" bind:checked={zHop} on:change={markDirty} />
+                        <span><strong>Løft dyse (Z-hop)</strong></span>
                     </label>
                 </div>
 
@@ -1332,11 +1446,87 @@
         height: 9px;
         border-radius: 50%;
     }
-    .dot.wall-out { background: #ff7b29; }
-    .dot.wall-in { background: #38bdf8; }
-    .dot.infill { background: #4ade80; }
-    .dot.top { background: #facc15; }
-    .dot.support { background: #c084fc; }
+    .first-layer-banner {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        right: 8px;
+        z-index: 2;
+        padding: 6px 10px;
+        border-radius: 8px;
+        background: rgba(15, 23, 42, 0.86);
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        color: #e2e8f0;
+        font-size: 11.5px;
+        line-height: 1.35;
+        pointer-events: none;
+    }
+    .layer-actions-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+    }
+    .btn-cut-layer {
+        padding: 4px 10px;
+        border: 1px solid #0284c7;
+        background: #f0f9ff;
+        color: #0369a1;
+        border-radius: 7px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+    }
+    .btn-cut-layer:hover:not(:disabled) {
+        background: #e0f2fe;
+    }
+    .btn-cut-layer:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+    }
+    .cut-badge {
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #92400e;
+        background: #fef3c7;
+        padding: 3px 8px;
+        border-radius: 999px;
+    }
+    .btn-reset-cut {
+        padding: 3px 8px;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        color: #334155;
+        border-radius: 6px;
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .preset-row {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 5px;
+    }
+    .preset-row button {
+        padding: 6px 6px;
+        border: 1px solid #cbd5e1;
+        border-radius: 7px;
+        background: #f8fafc;
+        color: #334155;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .preset-row button.active {
+        border-color: #207770;
+        background: #f0fdfa;
+        color: #115e59;
+    }
+    .dot.wall-out { background: #ff3b6b; }
+    .dot.wall-in { background: #00d4ff; }
+    .dot.infill { background: #22e568; }
+    .dot.top { background: #ffd60a; }
+    .dot.support { background: #b366ff; }
     .dot.travel { background: #94a3b8; }
 
     .controls-col {
