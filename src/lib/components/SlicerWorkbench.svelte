@@ -12,6 +12,7 @@
         formatPrintTime,
         INFILL_PATTERNS,
         type PrimeMode,
+        type SupportStyle,
         type SlicerProfile,
         type SliceOutcome,
         type PreparedStl,
@@ -19,27 +20,8 @@
 
     export let selectedPrinterName: string = '';
 
-    // ── Hurtigvalg (erstatter lang profilliste — beholder Neptune 4-base under) ──
-    interface QuickPreset {
-        id: string;
-        label: string;
-        hint: string;
-        layerHeightMm: number;
-        infillPercent: number;
-        supports: boolean;
-        brim: boolean;
-    }
-
-    const QUICK_PRESETS: QuickPreset[] = [
-        { id: 'standard', label: 'Standard', hint: 'Vanlig utskrift', layerHeightMm: 0.2, infillPercent: 10, supports: false, brim: false },
-        { id: 'brim', label: 'Med feste', hint: 'Legger på brim', layerHeightMm: 0.2, infillPercent: 10, supports: false, brim: true },
-        { id: 'support', label: 'Med støtte', hint: 'For overheng', layerHeightMm: 0.2, infillPercent: 10, supports: true, brim: false },
-        { id: 'fast', label: 'Rask / stor', hint: '5% fyll, 0,28 mm', layerHeightMm: 0.28, infillPercent: 5, supports: false, brim: false },
-    ];
-
     let profiles: SlicerProfile[] = [];
     $: baseProfile = profiles[0] ?? null;
-    let activePresetId = 'standard';
 
     // ── Enkle overstyringer (barna kan ikke skru opp hastigheten) ────────────
     let scalePercent = 100;
@@ -49,6 +31,7 @@
     let infillPattern = 'honeycomb';
     let primeMode: PrimeMode = 'line';
     let supports = false;
+    let supportStyle: SupportStyle = 'grid';
     let brim = false;
     let strongWalls = false;
     let zHop = false;
@@ -378,13 +361,22 @@
         const cap = visibleLayer;
         const onlyOne = singleLayerOnly;
         const travelOn = showTravel;
+        const highlightDark = !onlyOne && cap > 1;
         for (let i = 0; i < layerLines.length; i++) {
             const isTop = i === cap - 1;
             const visible = onlyOne ? isTop : i < cap;
             const line = layerLines[i];
             if (line) {
                 line.visible = visible;
-                (line.material as THREE.LineBasicMaterial).opacity = isTop || onlyOne ? 1.0 : 0.45;
+                const mat = line.material as THREE.LineBasicMaterial;
+                // Tegn gjeldende øverste lag i mørk farge over lyse underlag så kuttflaten skiller seg tydelig ut
+                if (isTop && highlightDark) {
+                    mat.color.setHex(0x111827);
+                    mat.opacity = 1.0;
+                } else {
+                    mat.color.setHex(0xffffff);
+                    mat.opacity = onlyOne ? 1.0 : 0.85;
+                }
             }
             const tLine = layerTravelLines[i];
             if (tLine) {
@@ -394,21 +386,11 @@
         }
     }
 
-    // ── Hurtigvalg og filhåndtering ──────────────────────────────────────────
-    function applyQuickPreset(preset: QuickPreset) {
-        activePresetId = preset.id;
-        layerHeightMm = preset.layerHeightMm;
-        infillPercent = preset.infillPercent;
-        supports = preset.supports;
-        brim = preset.brim;
-        if (sliceResult) sliceDirty = true;
-    }
-
+    // ── Filhåndtering ────────────────────────────────────────────────────────
     function handleInfillNumberInput(e: Event) {
         const raw = Number((e.currentTarget as HTMLInputElement).value);
         if (!Number.isFinite(raw)) return;
         infillPercent = Math.max(0, Math.min(100, Math.round(raw)));
-        activePresetId = '';
         markDirty();
     }
 
@@ -517,6 +499,7 @@
                     infillPattern,
                     primeMode,
                     supports,
+                    supportStyle,
                     brim,
                     strongWalls,
                     zHop,
@@ -873,22 +856,6 @@
             <!-- Høyre: Enkle innstillinger, resultat og start utskrift -->
             <div class="controls-col">
                 <div class="field">
-                    <span class="field-label">Hurtigvalg</span>
-                    <div class="preset-row">
-                        {#each QUICK_PRESETS as preset (preset.id)}
-                            <button
-                                type="button"
-                                class:active={activePresetId === preset.id}
-                                title={preset.hint}
-                                on:click={() => applyQuickPreset(preset)}
-                            >
-                                {preset.label}
-                            </button>
-                        {/each}
-                    </div>
-                </div>
-
-                <div class="field">
                     <div class="label-row">
                         <label for="pm-scale">Størrelse: <strong>{scalePercent}%</strong></label>
                         {#if scalePercent !== 100}
@@ -1024,25 +991,11 @@
 
                 <div class="toggles-box">
                     <label class="toggle-row" title="Holder oppe deler som stikker ut">
-                        <input
-                            type="checkbox"
-                            bind:checked={supports}
-                            on:change={() => {
-                                activePresetId = '';
-                                markDirty();
-                            }}
-                        />
+                        <input type="checkbox" bind:checked={supports} on:change={markDirty} />
                         <span><strong>Støtte</strong></span>
                     </label>
                     <label class="toggle-row" title="Tynn kant rundt bunnen så den ikke løsner">
-                        <input
-                            type="checkbox"
-                            bind:checked={brim}
-                            on:change={() => {
-                                activePresetId = '';
-                                markDirty();
-                            }}
-                        />
+                        <input type="checkbox" bind:checked={brim} on:change={markDirty} />
                         <span><strong>Brim (feste)</strong></span>
                     </label>
                     <label class="toggle-row" title="Tykkere yttervegger for mer holdbar figur">
@@ -1054,6 +1007,34 @@
                         <span><strong>Løft dyse (Z-hop)</strong></span>
                     </label>
                 </div>
+
+                {#if supports}
+                    <div class="field">
+                        <span class="field-label">Støttetype</span>
+                        <div class="pill-group two-col">
+                            <button
+                                type="button"
+                                class:active={supportStyle === 'grid'}
+                                on:click={() => {
+                                    supportStyle = 'grid';
+                                    markDirty();
+                                }}
+                            >
+                                Normal
+                            </button>
+                            <button
+                                type="button"
+                                class:active={supportStyle === 'tree'}
+                                on:click={() => {
+                                    supportStyle = 'tree';
+                                    markDirty();
+                                }}
+                            >
+                                Trær
+                            </button>
+                        </div>
+                    </div>
+                {/if}
 
                 <button
                     type="button"
@@ -1501,26 +1482,6 @@
         font-size: 11.5px;
         font-weight: 600;
         cursor: pointer;
-    }
-    .preset-row {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 5px;
-    }
-    .preset-row button {
-        padding: 6px 6px;
-        border: 1px solid #cbd5e1;
-        border-radius: 7px;
-        background: #f8fafc;
-        color: #334155;
-        font-size: 12px;
-        font-weight: 600;
-        cursor: pointer;
-    }
-    .preset-row button.active {
-        border-color: #207770;
-        background: #f0fdfa;
-        color: #115e59;
     }
     .dot.wall-out { background: #ff3b6b; }
     .dot.wall-in { background: #00d4ff; }

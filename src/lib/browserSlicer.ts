@@ -35,6 +35,7 @@ export const INFILL_PATTERNS: InfillPatternOption[] = [
 ];
 
 export type PrimeMode = 'line' | 'skirt';
+export type SupportStyle = 'grid' | 'tree';
 
 export interface SliceOverrides {
     layerHeightMm: number;
@@ -42,6 +43,7 @@ export interface SliceOverrides {
     infillPattern: string;
     primeMode: PrimeMode;
     supports: boolean;
+    supportStyle: SupportStyle;
     brim: boolean;
     strongWalls: boolean;
     zHop: boolean;
@@ -306,6 +308,7 @@ export async function sliceInBrowser(
               }
             : {}),
         enable_support: overrides.supports,
+        support_style: overrides.supportStyle === 'tree' ? 'tree' : 'grid',
         brim_width: overrides.brim ? Math.max(6, Number(profile.params.brim_width ?? 0) || 6) : 0,
         wall_loops: overrides.strongWalls ? Math.max(4, baseWallLoops + 1) : baseWallLoops,
         // Første lag holdes alltid trygt og rolig for godt feste; hastighet kan ikke økes av barna.
