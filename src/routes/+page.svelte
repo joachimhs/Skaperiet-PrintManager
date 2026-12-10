@@ -84,12 +84,12 @@
     .page-content {
         max-width: 1280px;
         margin: 0 auto;
-        padding: 18px 20px 36px 20px;
+        padding: 10px 16px 18px 16px;
     }
 
     .header-short {
         color: #ffffff;
-        padding: 10px 20px;
+        padding: 6px 16px;
         background: rgb(32, 119, 112);
         box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
     }
@@ -104,7 +104,7 @@
 
     .header-links-left img {
         display: block;
-        height: 44px;
+        height: 32px;
     }
 
     .header-links-center {

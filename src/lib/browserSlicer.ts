@@ -9,6 +9,7 @@ export interface SlicerProfile {
     defaults: {
         layerHeightMm: number;
         infillPercent: number;
+        infillPattern?: string;
         supports: boolean;
         brim: boolean;
     };
@@ -23,11 +24,11 @@ export interface InfillPatternOption {
 
 /** Infill-mønstre som er støttet direkte i three-slicer WASM-kjernen (KERNEL_PATTERNS). */
 export const INFILL_PATTERNS: InfillPatternOption[] = [
-    { id: 'grid', label: 'Rutenett (Grid)', hint: 'Standard — raskt og stabilt til det meste' },
+    { id: 'honeycomb', label: 'Bikube (Honeycomb)', hint: 'Standard — sterkt og materialbesparende mønster' },
+    { id: 'grid', label: 'Rutenett (Grid)', hint: 'Raskt og stabilt til det meste' },
     { id: 'gyroid', label: 'Gyroid', hint: 'Sterkt i alle retninger uten kryssende linjer' },
     { id: 'rectilinear', label: 'Linjer (Rectilinear)', hint: 'Raskeste mønsteret' },
     { id: 'triangles', label: 'Triangler', hint: 'Ekstra stivt ved belastning' },
-    { id: 'honeycomb', label: 'Bikube (Honeycomb)', hint: 'Sterkt og flott bikubemønster' },
     { id: 'cubic', label: 'Kubisk (Cubic)', hint: '3D-struktur med god styrke' },
     { id: 'concentric', label: 'Konsentrisk', hint: 'Følger ytterformen på figuren' },
     { id: 'zigzag', label: 'Sikksakk (Zigzag)', hint: 'Sammenhengende raskt fyll' },
@@ -172,7 +173,7 @@ export async function sliceInBrowser(
         ...profile.params,
         layer_height: overrides.layerHeightMm,
         infill_density: Math.max(0, Math.min(1, overrides.infillPercent / 100)),
-        sparse_infill_pattern: overrides.infillPattern || 'grid',
+        sparse_infill_pattern: overrides.infillPattern || 'honeycomb',
         enable_support: overrides.supports,
         brim_width: overrides.brim ? Math.max(6, Number(profile.params.brim_width ?? 0) || 6) : 0,
         wall_loops: overrides.strongWalls ? Math.max(4, baseWallLoops + 1) : baseWallLoops,

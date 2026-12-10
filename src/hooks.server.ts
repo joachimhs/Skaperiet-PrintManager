@@ -31,19 +31,45 @@ function applyCorsHeaders(headers: Headers, origin: string) {
     headers.set('Access-Control-Allow-Private-Network', 'true');
 }
 
+const FORM_CONTENT_TYPES = new Set([
+    'application/x-www-form-urlencoded',
+    'multipart/form-data',
+    'text/plain',
+]);
+
 export const handle: Handle = async ({ event, resolve }) => {
     const origin = event.request.headers.get('origin');
     const isApi = event.url.pathname.startsWith('/api/');
-    const isAllowed = Boolean(origin && isApi && isAllowedOrigin(origin));
+    const isSameOrigin = !origin || origin === event.url.origin;
+    const isAllowedCrossOrigin = Boolean(origin && isApi && isAllowedOrigin(origin));
 
-    if (event.request.method === 'OPTIONS' && isAllowed && origin) {
+    if (event.request.method === 'OPTIONS' && isAllowedCrossOrigin && origin) {
         const headers = new Headers();
         applyCorsHeaders(headers, origin);
         return new Response(null, { status: 204, headers });
     }
 
+    // Erstatning for SvelteKits standard csrf.checkOrigin: blokkerer ukjente
+    // cross-site POST/PUT/PATCH/DELETE-skjemaer, men tillater eksplisitt
+    // hvitelistede origins (skaperiet.no / dev.skaperiet.no) mot /api/*.
+    if (
+        !isSameOrigin &&
+        !isAllowedCrossOrigin &&
+        ['POST', 'PUT', 'PATCH', 'DELETE'].includes(event.request.method)
+    ) {
+        const contentType = (event.request.headers.get('content-type') || '')
+            .split(';', 1)[0]
+            .trim()
+            .toLowerCase();
+        if (FORM_CONTENT_TYPES.has(contentType)) {
+            return new Response('Cross-site POST form submissions are forbidden', {
+                status: 403,
+            });
+        }
+    }
+
     const response = await resolve(event);
-    if (isAllowed && origin) {
+    if (isAllowedCrossOrigin && origin) {
         applyCorsHeaders(response.headers, origin);
     }
     return response;

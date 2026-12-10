@@ -26,8 +26,8 @@
     // ── Enkle overstyringer ──────────────────────────────────────────────────
     let scalePercent = 100;
     let layerHeightMm = 0.2;
-    let infillPercent = 15;
-    let infillPattern = 'grid';
+    let infillPercent = 10;
+    let infillPattern = 'honeycomb';
     let supports = false;
     let brim = false;
     let slowFirstLayer = true;
@@ -198,7 +198,9 @@
         controls.update();
     }
 
-    function renderModelMesh(prep: PreparedStl) {
+    let hasFramedModel = false;
+
+    function renderModelMesh(prep: PreparedStl, shouldFrame = false) {
         disposeGroup(modelGroup);
         if (!modelGroup) return;
         const mat = new THREE.MeshStandardMaterial({
@@ -208,10 +210,13 @@
         });
         const mesh = new THREE.Mesh(prep.previewGeometry, mat);
         modelGroup.add(mesh);
-        frameBox(new THREE.Box3().setFromObject(mesh));
+        if (shouldFrame) {
+            frameBox(new THREE.Box3().setFromObject(mesh));
+            hasFramedModel = true;
+        }
     }
 
-    function renderSlicedLayers(outcome: SliceOutcome) {
+    function renderSlicedLayers(outcome: SliceOutcome, shouldFrame = false) {
         disposeGroup(layersGroup);
         layerLines = [];
         if (!layersGroup) return;
@@ -254,7 +259,10 @@
             layerLines.push(lines);
         }
 
-        if (!box.isEmpty()) frameBox(box);
+        if (shouldFrame && !box.isEmpty()) {
+            frameBox(box);
+            hasFramedModel = true;
+        }
     }
 
     $: if (modelGroup && layersGroup) {
@@ -284,6 +292,7 @@
         if (!p?.defaults) return;
         layerHeightMm = p.defaults.layerHeightMm;
         infillPercent = p.defaults.infillPercent;
+        if (p.defaults.infillPattern) infillPattern = p.defaults.infillPattern;
         supports = p.defaults.supports;
         brim = p.defaults.brim;
     }
@@ -316,18 +325,19 @@
 
         await tick();
         initViewer();
-        rebuildPrepared();
+        hasFramedModel = false;
+        rebuildPrepared(true);
         await runSlice();
     }
 
-    function rebuildPrepared() {
+    function rebuildPrepared(shouldFrame = false) {
         if (!rawStlBuffer) return;
         prepared = prepareStlBuffer(rawStlBuffer, scalePercent);
-        renderModelMesh(prepared);
+        renderModelMesh(prepared, shouldFrame);
     }
 
     function handleScaleInput() {
-        rebuildPrepared();
+        rebuildPrepared(false);
         if (sliceResult) sliceDirty = true;
     }
 
@@ -397,7 +407,7 @@
             sliceDirty = false;
             visibleLayer = Math.max(1, outcome.layers.length || outcome.layerCount);
             singleLayerOnly = false;
-            renderSlicedLayers(outcome);
+            renderSlicedLayers(outcome, !hasFramedModel);
             viewMode = 'sliced';
         } catch (err) {
             sliceError = err instanceof Error ? err.message : 'Slicing feilet.';
@@ -802,35 +812,35 @@
                 </div>
 
                 <div class="toggles-box">
-                    <label class="toggle-row">
+                    <label class="toggle-row" title="Bedre feste mot byggeplaten">
                         <input
                             type="checkbox"
                             bind:checked={slowFirstLayer}
                             on:change={markDirty}
                         />
                         <span>
-                            <strong>Tregere print på første lag</strong>
+                            <strong>Tregere 1. lag</strong>
                             <small>Bedre feste mot byggeplaten</small>
                         </span>
                     </label>
-                    <label class="toggle-row">
+                    <label class="toggle-row" title="Holder oppe deler som stikker ut">
                         <input type="checkbox" bind:checked={supports} on:change={markDirty} />
                         <span>
-                            <strong>Støtte for overheng</strong>
+                            <strong>Støtte</strong>
                             <small>Holder oppe deler som stikker ut</small>
                         </span>
                     </label>
-                    <label class="toggle-row">
+                    <label class="toggle-row" title="Tynn kant rundt bunnen så den ikke løsner">
                         <input type="checkbox" bind:checked={brim} on:change={markDirty} />
                         <span>
-                            <strong>Brim (ekstra feste)</strong>
+                            <strong>Brim (feste)</strong>
                             <small>Tynn kant rundt bunnen så den ikke løsner</small>
                         </span>
                     </label>
-                    <label class="toggle-row">
+                    <label class="toggle-row" title="Tykkere yttervegger for mer holdbar figur">
                         <input type="checkbox" bind:checked={strongWalls} on:change={markDirty} />
                         <span>
-                            <strong>Ekstra sterke vegger</strong>
+                            <strong>Sterke vegger</strong>
                             <small>Tykkere yttervegger for mer holdbar figur</small>
                         </span>
                     </label>
@@ -1036,11 +1046,14 @@
     .workspace-grid {
         display: grid;
         grid-template-columns: 1fr 330px;
-        min-height: 540px;
+        height: clamp(430px, calc(100dvh - 165px), 700px);
+        overflow: hidden;
     }
     @media (max-width: 900px) {
         .workspace-grid {
             grid-template-columns: 1fr;
+            height: auto;
+            overflow: visible;
         }
     }
     .viewer-col {
@@ -1049,6 +1062,7 @@
         border-right: 1px solid #e2e8f0;
         background: #f8fafc;
         min-width: 0;
+        min-height: 0;
     }
     .viewer-toolbar {
         display: flex;
@@ -1056,7 +1070,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        padding: 10px 14px;
+        padding: 7px 12px;
         background: #ffffff;
         border-bottom: 1px solid #e2e8f0;
     }
@@ -1123,7 +1137,7 @@
     .canvas-wrap {
         position: relative;
         flex: 1;
-        min-height: 380px;
+        min-height: 200px;
     }
     .canvas-overlay {
         position: absolute;
@@ -1148,10 +1162,10 @@
     .layer-bar {
         background: #ffffff;
         border-top: 1px solid #e2e8f0;
-        padding: 10px 14px;
+        padding: 7px 12px;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 5px;
     }
     .layer-controls {
         display: flex;
@@ -1217,20 +1231,22 @@
     .dot.support { background: #c084fc; }
 
     .controls-col {
-        padding: 16px;
+        padding: 10px 12px;
         display: flex;
         flex-direction: column;
-        gap: 12px;
+        gap: 8px;
         background: #ffffff;
+        overflow-y: auto;
+        min-height: 0;
     }
     .field {
         display: flex;
         flex-direction: column;
-        gap: 5px;
+        gap: 3px;
     }
     .field label,
     .field-label {
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
         color: #334155;
     }
@@ -1271,38 +1287,38 @@
         border-color: #207770;
     }
     .field select {
-        padding: 8px 10px;
+        padding: 6px 8px;
         border: 1px solid #cbd5e1;
         border-radius: 8px;
-        font-size: 13.5px;
+        font-size: 12.5px;
         background: #ffffff;
         color: #0f172a;
     }
     .hint {
         margin: 0;
-        font-size: 12px;
+        font-size: 11px;
         color: #64748b;
-        line-height: 1.4;
+        line-height: 1.3;
     }
     .pill-group {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
-        gap: 6px;
+        gap: 5px;
     }
     .pill-group button {
-        padding: 7px 6px;
+        padding: 5px 4px;
         border: 1px solid #cbd5e1;
-        border-radius: 8px;
+        border-radius: 7px;
         background: #f8fafc;
         color: #334155;
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
         cursor: pointer;
-        line-height: 1.25;
+        line-height: 1.2;
     }
     .pill-group button small {
         font-weight: 400;
-        font-size: 11px;
+        font-size: 10.5px;
         color: #64748b;
     }
     .pill-group button.active {
@@ -1311,37 +1327,36 @@
         color: #115e59;
     }
     .toggles-box {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        padding: 10px;
-        border-radius: 10px;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px 8px;
+        padding: 8px;
+        border-radius: 9px;
         background: #f8fafc;
         border: 1px solid #e2e8f0;
     }
     .toggle-row {
         display: flex;
         align-items: flex-start;
-        gap: 8px;
+        gap: 6px;
         cursor: pointer;
-        font-size: 13px;
+        font-size: 11.5px;
+        line-height: 1.25;
         color: #0f172a;
     }
     .toggle-row input {
-        margin-top: 3px;
+        margin-top: 2px;
     }
     .toggle-row small {
-        display: block;
-        font-size: 11.5px;
-        color: #64748b;
+        display: none;
     }
     .btn-primary,
     .btn-secondary,
     .btn-slice,
     .btn-print {
-        padding: 10px 14px;
-        border-radius: 10px;
-        font-size: 14px;
+        padding: 8px 12px;
+        border-radius: 9px;
+        font-size: 13px;
         font-weight: 700;
         border: none;
         cursor: pointer;
@@ -1376,19 +1391,25 @@
         cursor: not-allowed;
     }
     .stats-card {
-        display: flex;
-        flex-direction: column;
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
         gap: 6px;
-        padding: 10px 12px;
-        border-radius: 10px;
+        padding: 7px 9px;
+        border-radius: 9px;
         background: #f0fdfa;
         border: 1px solid #ccfbf1;
-        font-size: 13px;
+        font-size: 11.5px;
         color: #134e4a;
+        text-align: center;
     }
     .stat {
         display: flex;
-        justify-content: space-between;
+        flex-direction: column;
+        gap: 2px;
+    }
+    .stat span {
+        font-size: 10.5px;
+        color: #0f766e;
     }
     .color-note {
         margin: 0;

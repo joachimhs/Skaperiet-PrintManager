@@ -267,7 +267,7 @@
 
 <style>
     .printer-bar-section {
-        margin-bottom: 20px;
+        margin-bottom: 10px;
     }
     .bar-header {
         display: flex;
@@ -275,7 +275,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        margin-bottom: 10px;
+        margin-bottom: 6px;
     }
     .bar-title-group {
         display: flex;
@@ -359,17 +359,17 @@
     }
     .printer-cards {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
-        gap: 10px;
+        grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+        gap: 8px;
     }
     .pcard {
         border: 2px solid #e2e8f0;
-        border-radius: 12px;
-        padding: 10px 12px;
+        border-radius: 10px;
+        padding: 7px 10px;
         background: #ffffff;
         display: flex;
         flex-direction: column;
-        gap: 6px;
+        gap: 4px;
         transition: border-color 0.15s, box-shadow 0.15s, transform 0.1s;
     }
     .pcard.ready {

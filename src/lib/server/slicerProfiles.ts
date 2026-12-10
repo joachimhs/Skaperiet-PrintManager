@@ -8,6 +8,7 @@ export interface SlicerProfileDTO {
     defaults: {
         layerHeightMm: number;
         infillPercent: number;
+        infillPattern: string;
         supports: boolean;
         brim: boolean;
     };
@@ -15,30 +16,34 @@ export interface SlicerProfileDTO {
     params: Record<string, unknown>;
 }
 
-const PROFILE_META: Array<{ id: string; filename: string; name: string; description: string }> = [
+const PROFILE_META: Array<{ id: string; filename: string; name: string; description: string; defaultInfill?: number }> = [
     {
         id: 'profile1.ini',
         filename: 'profile1.ini',
-        name: 'Neptune 4 — Standard (15% fyll)',
+        name: 'Neptune 4 — Standard (10% bikube)',
         description: 'For enkle figurer som ikke trenger brim eller støtte.',
+        defaultInfill: 10,
     },
     {
         id: 'profile2.ini',
         filename: 'profile2.ini',
-        name: 'Neptune 4 — Med brim (15% fyll)',
+        name: 'Neptune 4 — Med brim (10% bikube)',
         description: 'For figurer som trenger ekstra feste mot byggeplaten.',
+        defaultInfill: 10,
     },
     {
         id: 'profile3.ini',
         filename: 'profile3.ini',
-        name: 'Neptune 4 — Med støtte (15% fyll)',
+        name: 'Neptune 4 — Med støtte (10% bikube)',
         description: 'For figurer med overheng som trenger støtte under utskrift.',
+        defaultInfill: 10,
     },
     {
         id: 'profile4.ini',
         filename: 'profile4.ini',
         name: 'Neptune 4 — Med støtte og brim',
         description: 'For figurer som trenger både ekstra feste og støtte.',
+        defaultInfill: 10,
     },
     {
         id: 'profile5.ini',
@@ -121,7 +126,8 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
 
         const layerHeightMm = parseNum(ini.layer_height, 0.2);
         const firstLayerHeight = parseNum(ini.first_layer_height, 0.28);
-        const infillPercent = Math.round(parseNum(ini.fill_density, 15));
+        const infillPercent = meta.defaultInfill ?? Math.round(parseNum(ini.fill_density, 10));
+        const infillPattern = 'honeycomb';
         const brimWidth = parseNum(ini.brim_width, 0);
         const supports = parseNum(ini.support_material, 0) > 0;
         const nozzleDiameter = parseNum(ini.nozzle_diameter, 0.4);
@@ -140,6 +146,7 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
             defaults: {
                 layerHeightMm,
                 infillPercent,
+                infillPattern,
                 supports,
                 brim: brimWidth > 0,
             },
@@ -149,6 +156,7 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
                 line_width: parseNum(ini.extrusion_width, 0.45),
                 wall_loops: wallLoops,
                 infill_density: infillPercent / 100,
+                sparse_infill_pattern: infillPattern,
                 nozzle_diameter: nozzleDiameter,
                 filament_diameter: filamentDiameter,
                 nozzle_temperature: nozzleTemp,
