@@ -1,0 +1,7 @@
+[
+  { "number": 1, "printer": "neptune1", "ip": "http://192.168.68.55:7125" },
+  { "number": 2, "printer": "neptune2", "ip": "http://192.168.68.54:7125" },
+  { "number": 3, "printer": "neptune3", "ip": "http://192.168.68.53:7125" },
+  { "number": 4, "printer": "neptune4", "ip": "http://192.168.68.56:7125" },
+  { "number": 5, "printer": "neptune5", "ip": "http://192.168.68.64:7125" }
+]

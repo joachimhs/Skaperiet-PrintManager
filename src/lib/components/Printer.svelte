@@ -1,5 +1,5 @@
 <script lang="ts">
-    import {fetchPrinters, fetchPrinterProfiles, printerProfiles, startUploadedStlPrint} from "$lib/stores/printerStore";
+    import {fetchPrinters, fetchPrinterProfiles, printerProfiles, startUploadedStlPrint, isAdmin, adminUpdatePrinter, adminDeletePrinter} from "$lib/stores/printerStore";
     import {onMount, createEventDispatcher} from "svelte";
     import ChooseUploadedStlModal from "$lib/components/ChooseUploadedStlModal.svelte";
     import StlRenderer from "$lib/components/StlRenderer.svelte";
@@ -8,12 +8,50 @@
     let showUploadedFilesModal = false;
     let file: File | null = null;
     let profile = 'profile1.ini';
+    let scalePercent = 100;
     let message = '';
 
     let fileName = '';
     let uploadedFileName = '';
     let selectedFileChooserTab = 'stl';
     let uploading = false;
+
+    let editing = false;
+    let editName = '';
+    let editIp = '';
+    let editNumber: number | '' = '';
+    let editError = '';
+
+    function startEdit() {
+        editName = printer.printer;
+        editIp = printer.ip;
+        editNumber = printer.number;
+        editError = '';
+        editing = true;
+    }
+
+    async function saveEdit() {
+        const currentName = printer.printer;
+        // An emptied number field leaves the number as it is.
+        const number = Number.isFinite(Number(editNumber)) && editNumber !== '' ? Number(editNumber) : undefined;
+        const result = await adminUpdatePrinter(currentName, { printer: editName, ip: editIp, number });
+        if (result.success) {
+            editing = false;
+        } else {
+            editError = result.message || 'Feil ved oppdatering';
+        }
+    }
+
+    function cancelEdit() {
+        editing = false;
+    }
+
+    async function handleDelete() {
+        const name = printer.printer;
+        if (confirm(`Er du sikker på at du vil fjerne ${name}?`)) {
+            await adminDeletePrinter(name);
+        }
+    }
 
     const dispatch = createEventDispatcher();
 
@@ -54,6 +92,7 @@
         formData.append('file', file.files[0]);
         formData.append('profile', profile);
         formData.append('printer', JSON.stringify(printer));
+        formData.append('scale', String(scalePercent / 100));
 
         try {
             const response = await fetch('/api/upload', {
@@ -89,7 +128,7 @@
         //TODO: call PrinterStore to print file
         if (uploadedFileName) {
             uploading = true;
-            await startUploadedStlPrint(uploadedFileName, printer, profile);
+            await startUploadedStlPrint(uploadedFileName, printer, profile, scalePercent / 100);
 
             setTimeout(async () => {
                 await fetchPrinters();
@@ -100,7 +139,7 @@
 
     const refreshPrinterData = async () => {
 
-        const response = await fetch(`/api/printer-status?printer=${printer.printer.printer}`);
+        const response = await fetch(`/api/printer-status?printer=${printer.printer}`);
         const updatedPrinter = await response.json();
         console.log(updatedPrinter);
     };
@@ -115,7 +154,33 @@
 {/if}
 
 <div class="printer-box {printer.state.text === 'Operational' ? 'printer-box-green' : 'printer-box-red'}">
-    <h3>Printer: {printer.printer?.printer}</h3>
+    <h3>Printer {printer.number}: {printer.printer}</h3>
+    {#if $isAdmin && !editing}
+        <div class="admin-controls">
+            <button class="admin-btn edit-btn" on:click={startEdit} title="Rediger">&#9998;</button>
+            <button class="admin-btn delete-btn" on:click={handleDelete} title="Fjern">&times;</button>
+        </div>
+    {/if}
+
+    {#if editing}
+        <div class="edit-form">
+            <div class="printer-info-grid">
+                <div class="printer-info-grid-left">Nr:</div>
+                <div class="printer-info-grid-right"><input type="number" min="1" bind:value={editNumber} /></div>
+                <div class="printer-info-grid-left">Navn:</div>
+                <div class="printer-info-grid-right"><input type="text" bind:value={editName} /></div>
+                <div class="printer-info-grid-left">IP:</div>
+                <div class="printer-info-grid-right"><input type="text" bind:value={editIp} /></div>
+                {#if editError}
+                    <div class="printer-info-grid-two-span edit-error">{editError}</div>
+                {/if}
+                <div class="printer-info-grid-two-span edit-buttons">
+                    <button class="save-btn" on:click={saveEdit}>Lagre</button>
+                    <button class="cancel-btn" on:click={cancelEdit}>Avbryt</button>
+                </div>
+            </div>
+        </div>
+    {/if}
     <img src="/images/neptune4.jpg" alt="Printer"/>
     {#if uploading}
         <div class="spinning-indicator">
@@ -142,7 +207,7 @@
         </div>
 
         {#if printer.state.text == 'Operational'}
-            <h2>Print på {printer.printer?.printer}</h2>
+            <h2>Print på {printer.printer}</h2>
             <div class="tab-list">
                 <button class="tab-button {selectedFileChooserTab === 'stl' ? 'tab-button-selected': ''}"
                      on:click={() => selectedFileChooserTab = 'stl'}>
@@ -171,13 +236,18 @@
                             </select>
                         </div>
 
+                        <div class="printer-info-grid-left">Skalering: {scalePercent}%</div>
+                        <div class="printer-info-grid-right">
+                            <input type="range" min="25" max="300" step="1" bind:value={scalePercent} class="scale-slider"/>
+                        </div>
+
                         {#if fileName}
                             <div class="printer-info-grid-left">Fil valgt:</div>
                             <div class="printer-info-grid-right">{fileName}</div>
 
                             <div class="stl-box printer-info-grid-two-span">
                                 Forhåndsvisning:
-                                <StlRenderer stlFile={file.files[0]} />
+                                <StlRenderer stlFile={file.files[0]} scale={scalePercent} />
                             </div>
                         {/if}
 
@@ -205,13 +275,18 @@
                             </select>
                         </div>
 
+                        <div class="printer-info-grid-left">Skalering: {scalePercent}%</div>
+                        <div class="printer-info-grid-right">
+                            <input type="range" min="25" max="300" step="1" bind:value={scalePercent} class="scale-slider"/>
+                        </div>
+
                         {#if uploadedFileName}
                             <div class="printer-info-grid-left">Fil valgt:</div>
                             <div class="printer-info-grid-right">{uploadedFileName}</div>
 
                             <div class="stl-box printer-info-grid-two-span">
                                 Forhåndsvisning:
-                                <StlRenderer stlUrl="/api/stl/{uploadedFileName}" />
+                                <StlRenderer stlUrl="/api/stl/{uploadedFileName}" scale={scalePercent} />
                             </div>
                         {/if}
 
@@ -321,6 +396,81 @@
     .printer-box {
         border: 1px solid black;
         margin: 10px;
+        position: relative;
+    }
+
+    .admin-controls {
+        position: absolute;
+        top: 5px;
+        right: 5px;
+        display: flex;
+        gap: 5px;
+    }
+
+    .admin-btn {
+        background: rgba(255, 255, 255, 0.9);
+        border: 1px solid #ccc;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 18px;
+        width: 32px;
+        height: 32px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0;
+    }
+
+    .delete-btn:hover {
+        background: #b05555;
+        color: white;
+    }
+
+    .edit-btn:hover {
+        background: #2c772d;
+        color: white;
+    }
+
+    .edit-form {
+        padding: 10px;
+        background: #f9f9f9;
+        border-top: 1px solid #ccc;
+    }
+
+    .edit-form input {
+        width: 100%;
+        padding: 6px;
+        border: 1px solid #ccc;
+        border-radius: 4px;
+        box-sizing: border-box;
+    }
+
+    .edit-error {
+        color: #b05555;
+        font-size: 14px;
+    }
+
+    .edit-buttons {
+        display: flex;
+        gap: 10px;
+        margin-top: 10px;
+    }
+
+    .save-btn {
+        background: #2c772d;
+        color: white;
+        border: none;
+        border-radius: 4px;
+        padding: 8px 20px;
+        cursor: pointer;
+    }
+
+    .cancel-btn {
+        background: #ccc;
+        border: none;
+        border-radius: 4px;
+        padding: 8px 20px;
+        cursor: pointer;
     }
 
     .printer-box img {
@@ -398,6 +548,11 @@
         border-radius: 5px;
         padding: 5px;
         width: 100%;
+    }
+
+    .scale-slider {
+        width: 100%;
+        accent-color: #2c772d;
     }
 
     .upload-form-button {

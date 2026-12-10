@@ -6,20 +6,22 @@ import fs from 'fs';
 
 const sliceMutex = new Mutex();
 
-export const slliceAndUpload = async  (filename: string, printer: Printer, profile: string): Promise<boolean> => {
-    const gcodeFileName = await sliceSTL(filename, profile);
+export const slliceAndUpload = async  (filename: string, printer: Printer, profile: string, scale: number = 1.0): Promise<boolean> => {
+    const gcodeFileName = await sliceSTL(filename, profile, scale);
     console.log(`G-code file created: ${gcodeFileName}. Uploading and starting print on ${printer.printer}`);
     return await uploadAndStartPrint(printer, gcodeFileName);
 
 }
 // Slicing function using PrusaSlicer CLI
-const sliceSTL = (file : string, profile: string): Promise<string> => {
+const sliceSTL = (file : string, profile: string, scale: number = 1.0): Promise<string> => {
     return new Promise((resolve, reject) => {
         const fileNameWithoutExt = path.basename(file, path.extname(file));
+        const safeScale = Math.min(3.0, Math.max(0.25, Number(scale) || 1.0));
         const gcodefileName = `${fileNameWithoutExt}.gcode`;
-        console.log(`Slicing ${file} using ${profile}`);
+        console.log(`Slicing ${file} using ${profile} at scale ${safeScale}`);
 
-        const command = `prusa-slicer --export-gcode --load /app/profiles/${profile} -g -o /app/uploads/${gcodefileName} /app/uploads/${file}`;
+        const scaleArg = safeScale !== 1.0 ? `--scale ${safeScale} ` : '';
+        const command = `prusa-slicer --export-gcode --load /app/profiles/${profile} ${scaleArg}-g -o /app/uploads/${gcodefileName} /app/uploads/${file}`;
         console.log(`Executing: ${command}`);
 
         try {
@@ -40,7 +42,7 @@ const sliceSTL = (file : string, profile: string): Promise<string> => {
 };
 
 // Upload G-code to printer
-const uploadAndStartPrint = async (printer: Printer, gcodefileName: string): Promise<boolean> => {
+export const uploadAndStartPrint = (printer: Pick<Printer, 'printer' | 'ip'>, gcodefileName: string): Promise<boolean> => {
     console.log(`Uploading and starting print on ${printer.printer} ip: ${printer.ip}`)
 
     let url = `${printer.ip}/api/files/local`;
@@ -48,30 +50,23 @@ const uploadAndStartPrint = async (printer: Printer, gcodefileName: string): Pro
         url = `http://${url}`;
     }
 
-    let command = `curl -X POST -H "Content-Type: multipart/form-data" -F "file=@/app/uploads/${gcodefileName}" -F "select=true" -F "print=true" ${url}`;
+    const command = `curl -X POST -H "Content-Type: multipart/form-data" -F "file=@/app/uploads/${gcodefileName}" -F "select=true" -F "print=true" ${url}`;
     console.log(`Executing: ${command}`);
 
-    let uploadSuccessful = false;
-    try {
+    return new Promise((resolve) => {
         exec(command, (error, stdout, stderr) => {
             if (error) {
                 console.error(`Upload and print error: ${error.message}`);
-                uploadSuccessful = false;
-                throw error;
+                resolve(false);
+                return;
             }
             if (stderr) {
-                uploadSuccessful = false;
                 console.error(`Upload and print stderr: ${stderr}`);
             }
-            uploadSuccessful = true;
             console.log(`Upload and print stdout: ${stdout}`);
+            resolve(true);
         });
-    } catch (error) {
-        uploadSuccessful = false;
-        console.error(`Upload and print error: ${error.message}`);
-    }
-
-    return uploadSuccessful;
+    });
 
     /*const fileStream = fs.createReadStream('/app/uploads/' + gcodefileName);
 

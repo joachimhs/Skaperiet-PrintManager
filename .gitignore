@@ -1,5 +1,8 @@
 node_modules
 
+# Agent tooling
+.claude
+
 # Output
 .output
 .vercel

@@ -8,8 +8,18 @@
 
     export let stlUrl;   // URL to load the STL file from
     export let stlFile;  // File object to load the STL file from
+    export let scale = 100;  // percent (25-300)
 
     let container;
+    /** @type {any} */
+    let currentMesh;
+    let baseYOffset = 0;
+
+    $: if (currentMesh) {
+        const s = (Number(scale) || 100) / 100;
+        currentMesh.scale.setScalar(s);
+        currentMesh.position.y = baseYOffset * s;
+    }
 
     function loadSTLFromFile(file) {
         const loader = new STLLoader();
@@ -117,8 +127,12 @@
 
         // Adjust the mesh position so its bottom sits on the build plate
         const yOffset = -geometry.boundingBox.min.z;  // Use min.z because of the rotation
-        mesh.position.set(0, yOffset, 0);
+        baseYOffset = yOffset;
+        const initialScale = (Number(scale) || 100) / 100;
+        mesh.position.set(0, yOffset * initialScale, 0);
+        mesh.scale.setScalar(initialScale);
         mesh.rotation.x = -Math.PI / 2; // Rotate the model 90 degrees over the Z axis
+        currentMesh = mesh;
 
         // Adjust camera position to fit the model and build plate
         const size = geometry.boundingBox.getSize(new THREE.Vector3());
