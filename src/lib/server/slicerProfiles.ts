@@ -20,21 +20,21 @@ const PROFILE_META: Array<{ id: string; filename: string; name: string; descript
     {
         id: 'profile1.ini',
         filename: 'profile1.ini',
-        name: 'Neptune 4 — Standard (10% bikube)',
+        name: 'Neptune 4 — Standard (10% kubisk)',
         description: 'For enkle figurer som ikke trenger brim eller støtte.',
         defaultInfill: 10,
     },
     {
         id: 'profile2.ini',
         filename: 'profile2.ini',
-        name: 'Neptune 4 — Med brim (10% bikube)',
+        name: 'Neptune 4 — Med brim (10% kubisk)',
         description: 'For figurer som trenger ekstra feste mot byggeplaten.',
         defaultInfill: 10,
     },
     {
         id: 'profile3.ini',
         filename: 'profile3.ini',
-        name: 'Neptune 4 — Med støtte (10% bikube)',
+        name: 'Neptune 4 — Med støtte (10% kubisk)',
         description: 'For figurer med overheng som trenger støtte under utskrift.',
         defaultInfill: 10,
     },
@@ -127,7 +127,7 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
         const layerHeightMm = parseNum(ini.layer_height, 0.2);
         const firstLayerHeight = parseNum(ini.first_layer_height, 0.28);
         const infillPercent = meta.defaultInfill ?? Math.round(parseNum(ini.fill_density, 10));
-        const infillPattern = 'honeycomb';
+        const infillPattern = 'cubic';
         const brimWidth = parseNum(ini.brim_width, 0);
         const supports = parseNum(ini.support_material, 0) > 0;
         const nozzleDiameter = parseNum(ini.nozzle_diameter, 0.4);

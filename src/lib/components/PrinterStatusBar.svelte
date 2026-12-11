@@ -2,6 +2,7 @@
     import {
         printers,
         isAdmin,
+        updatePrinters,
         adminAddPrinter,
         adminUpdatePrinter,
         adminDeletePrinter,
@@ -44,6 +45,56 @@
     let newName = '';
     let newIp = '';
     let addError = '';
+
+    // ── Høyreklikk-meny for forvarming / slå av varme ────────────────────────
+    let ctxMenu: { printer: Printer; x: number; y: number } | null = null;
+    let cmdBusy = false;
+    let cmdFeedback: { ok: boolean; text: string } | null = null;
+    let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+    function openContextMenu(e: MouseEvent, p: Printer) {
+        const menuW = 225;
+        const menuH = 128;
+        const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
+        const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
+        ctxMenu = { printer: p, x: Math.max(8, x), y: Math.max(8, y) };
+    }
+
+    function closeContextMenu() {
+        ctxMenu = null;
+    }
+
+    async function runPrinterCommand(p: Printer, action: 'preheat-pla' | 'cooldown') {
+        closeContextMenu();
+        if (cmdBusy) return;
+        cmdBusy = true;
+        cmdFeedback = null;
+        if (feedbackTimer) clearTimeout(feedbackTimer);
+
+        try {
+            const res = await fetch('/api/printer-command', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ printer: p.printer, action }),
+            });
+            const data = await res.json().catch(() => ({}));
+            cmdFeedback = {
+                ok: Boolean(res.ok && data?.success),
+                text: data?.message || (res.ok ? 'Kommando sendt.' : 'Kunne ikke sende kommando.'),
+            };
+            if (res.ok && data?.success) {
+                setTimeout(() => updatePrinters(), 800);
+            }
+        } catch (err) {
+            cmdFeedback = {
+                ok: false,
+                text: err instanceof Error ? err.message : 'Nettverksfeil mot skriveren.',
+            };
+        } finally {
+            cmdBusy = false;
+            feedbackTimer = setTimeout(() => (cmdFeedback = null), 4500);
+        }
+    }
 
     function minutesLeft(p: Printer): number | null {
         const st = p.printStatus;
@@ -110,6 +161,13 @@
     }
 </script>
 
+<svelte:window
+    on:click={closeContextMenu}
+    on:keydown={(e) => {
+        if (e.key === 'Escape') closeContextMenu();
+    }}
+/>
+
 <section class="printer-bar-section" aria-label="Status på 3D-skrivere">
     <div class="bar-header">
         <div class="bar-title-group">
@@ -137,6 +195,11 @@
                         </span>
                     {/if}
                 </div>
+            {/if}
+            {#if cmdFeedback}
+                <span class="cmd-toast" class:ok={cmdFeedback.ok} class:err-toast={!cmdFeedback.ok}>
+                    {cmdFeedback.text}
+                </span>
             {/if}
         </div>
         {#if $isAdmin}
@@ -169,6 +232,10 @@
             {@const isPrinting = p.state?.text === 'Printing'}
             {@const isSelected = selectedPrinterName === p.printer && isReady}
             {@const left = isPrinting ? minutesLeft(p) : null}
+            {@const nozzleActual = Math.round(p.temperature?.tool0?.actual ?? 0)}
+            {@const nozzleTarget = Math.round(p.temperature?.tool0?.target ?? 0)}
+            {@const bedActual = Math.round(p.temperature?.bed?.actual ?? 0)}
+            {@const bedTarget = Math.round(p.temperature?.bed?.target ?? 0)}
 
             {#if editingPrinter === p.printer && $isAdmin}
                 <div class="pcard editing">
@@ -195,9 +262,11 @@
                     role="button"
                     tabindex={isReady ? 0 : -1}
                     aria-pressed={isSelected}
+                    title={isReady ? 'Klikk for å velge • Høyreklikk for forvarming / slå av varme' : undefined}
                     on:click={() => {
                         if (isReady) selectedPrinterName = p.printer;
                     }}
+                    on:contextmenu|preventDefault={(e) => openContextMenu(e, p)}
                     on:keydown={(e) => {
                         if (isReady && (e.key === 'Enter' || e.key === ' ')) {
                             e.preventDefault();
@@ -222,8 +291,12 @@
                     </div>
 
                     <div class="pcard-temps">
-                        <span>Dyse: {Math.round(p.temperature?.tool0?.actual ?? 0)}°C</span>
-                        <span>Plate: {Math.round(p.temperature?.bed?.actual ?? 0)}°C</span>
+                        <span class:heating={nozzleTarget > 0}>
+                            Dyse: {nozzleActual}°{#if nozzleTarget > 0}/{nozzleTarget}°{/if}C
+                        </span>
+                        <span class:heating={bedTarget > 0}>
+                            Plate: {bedActual}°{#if bedTarget > 0}/{bedTarget}°{/if}C
+                        </span>
                     </div>
 
                     {#if isPrinting && p.printStatus}
@@ -263,6 +336,49 @@
             {/if}
         {/each}
     </div>
+
+    {#if ctxMenu}
+        {@const menuReady = ctxMenu.printer.state?.text === 'Operational'}
+        <!-- svelte-ignore a11y-click-events-have-key-events -->
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div
+            class="ctx-menu"
+            role="menu"
+            style="left: {ctxMenu.x}px; top: {ctxMenu.y}px;"
+            on:click|stopPropagation
+        >
+            <div class="ctx-header">
+                #{ctxMenu.printer.number ?? '?'} {ctxMenu.printer.printer}
+            </div>
+            <button
+                type="button"
+                role="menuitem"
+                class="ctx-item"
+                disabled={!menuReady || cmdBusy}
+                on:click={() => ctxMenu && runPrinterCommand(ctxMenu.printer, 'preheat-pla')}
+            >
+                <span>🔥 Forvarm PLA</span>
+                <small>215° / 65°C</small>
+            </button>
+            <button
+                type="button"
+                role="menuitem"
+                class="ctx-item"
+                disabled={!menuReady || cmdBusy}
+                on:click={() => ctxMenu && runPrinterCommand(ctxMenu.printer, 'cooldown')}
+            >
+                <span>❄️ Slå av varme</span>
+                <small>0°C</small>
+            </button>
+            {#if !menuReady}
+                <div class="ctx-note">
+                    {ctxMenu.printer.state?.text === 'Printing'
+                        ? 'Kan ikke endres mens skriveren printer.'
+                        : 'Skriveren er frakoblet.'}
+                </div>
+            {/if}
+        </div>
+    {/if}
 </section>
 
 <style>
@@ -442,9 +558,84 @@
     }
     .pcard-temps {
         display: flex;
-        gap: 12px;
+        gap: 10px;
         font-size: 12px;
         color: #64748b;
+    }
+    .pcard-temps .heating {
+        color: #c2410c;
+        font-weight: 600;
+    }
+    .cmd-toast {
+        font-size: 12px;
+        font-weight: 600;
+        padding: 3px 10px;
+        border-radius: 999px;
+    }
+    .cmd-toast.ok {
+        background: #ecfdf5;
+        color: #065f46;
+        border: 1px solid #a7f3d0;
+    }
+    .cmd-toast.err-toast {
+        background: #fef2f2;
+        color: #991b1b;
+        border: 1px solid #fecaca;
+    }
+    .ctx-menu {
+        position: fixed;
+        z-index: 1000;
+        min-width: 215px;
+        background: #ffffff;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18);
+        padding: 5px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+    .ctx-header {
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #475569;
+        padding: 5px 8px 4px;
+        border-bottom: 1px solid #e2e8f0;
+        margin-bottom: 2px;
+    }
+    .ctx-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        width: 100%;
+        padding: 7px 9px;
+        border: none;
+        border-radius: 7px;
+        background: transparent;
+        color: #0f172a;
+        font-size: 13px;
+        font-weight: 600;
+        text-align: left;
+        cursor: pointer;
+    }
+    .ctx-item small {
+        font-size: 11.5px;
+        font-weight: 500;
+        color: #64748b;
+    }
+    .ctx-item:hover:not(:disabled) {
+        background: #f0fdfa;
+        color: #115e59;
+    }
+    .ctx-item:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+    }
+    .ctx-note {
+        font-size: 11px;
+        color: #64748b;
+        padding: 4px 8px 2px;
     }
     .progress-wrap {
         height: 6px;

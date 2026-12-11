@@ -24,12 +24,12 @@ export interface InfillPatternOption {
 
 /** Infill-mønstre som er støttet direkte i three-slicer WASM-kjernen (KERNEL_PATTERNS). */
 export const INFILL_PATTERNS: InfillPatternOption[] = [
-    { id: 'honeycomb', label: 'Bikube (Honeycomb)', hint: 'Standard — sterkt og materialbesparende mønster' },
+    { id: 'cubic', label: 'Kubisk (Cubic)', hint: 'Standard — raskt med god 3D-styrke' },
+    { id: 'honeycomb', label: 'Bikube (Honeycomb)', hint: 'Sterkt og flott bikubemønster' },
     { id: 'grid', label: 'Rutenett (Grid)', hint: 'Raskt og stabilt til det meste' },
     { id: 'gyroid', label: 'Gyroid', hint: 'Sterkt i alle retninger uten kryssende linjer' },
-    { id: 'rectilinear', label: 'Linjer (Rectilinear)', hint: 'Raskeste mønsteret' },
+    { id: 'rectilinear', label: 'Linjer (Rectilinear)', hint: 'Enkelt og raskt mønster' },
     { id: 'triangles', label: 'Triangler', hint: 'Ekstra stivt ved belastning' },
-    { id: 'cubic', label: 'Kubisk (Cubic)', hint: '3D-struktur med god styrke' },
     { id: 'concentric', label: 'Konsentrisk', hint: 'Følger ytterformen på figuren' },
     { id: 'zigzag', label: 'Sikksakk (Zigzag)', hint: 'Sammenhengende raskt fyll' },
 ];
@@ -297,7 +297,7 @@ export async function sliceInBrowser(
         ...profile.params,
         layer_height: overrides.layerHeightMm,
         infill_density: Math.max(0, Math.min(1, overrides.infillPercent / 100)),
-        sparse_infill_pattern: overrides.infillPattern || 'honeycomb',
+        sparse_infill_pattern: overrides.infillPattern || 'cubic',
         skirt_loops: useSkirt ? 1 : 0,
         skirt_distance: 5,
         skirt_height: 1,

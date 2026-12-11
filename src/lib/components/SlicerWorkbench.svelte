@@ -28,7 +28,7 @@
     let baseCutMm = 0;
     let layerHeightMm = 0.2;
     let infillPercent = 10;
-    let infillPattern = 'honeycomb';
+    let infillPattern = 'cubic';
     let primeMode: PrimeMode = 'line';
     let slowFirstLayer = true;
     let supports = false;
