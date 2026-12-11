@@ -20,30 +20,30 @@ const PROFILE_META: Array<{ id: string; filename: string; name: string; descript
     {
         id: 'profile1.ini',
         filename: 'profile1.ini',
-        name: 'Neptune 4 — Standard (10% kubisk)',
+        name: 'Neptune 4 — Standard (15% kubisk)',
         description: 'For enkle figurer som ikke trenger brim eller støtte.',
-        defaultInfill: 10,
+        defaultInfill: 15,
     },
     {
         id: 'profile2.ini',
         filename: 'profile2.ini',
-        name: 'Neptune 4 — Med brim (10% kubisk)',
+        name: 'Neptune 4 — Med brim (15% kubisk)',
         description: 'For figurer som trenger ekstra feste mot byggeplaten.',
-        defaultInfill: 10,
+        defaultInfill: 15,
     },
     {
         id: 'profile3.ini',
         filename: 'profile3.ini',
-        name: 'Neptune 4 — Med støtte (10% kubisk)',
+        name: 'Neptune 4 — Med støtte (15% kubisk)',
         description: 'For figurer med overheng som trenger støtte under utskrift.',
-        defaultInfill: 10,
+        defaultInfill: 15,
     },
     {
         id: 'profile4.ini',
         filename: 'profile4.ini',
         name: 'Neptune 4 — Med støtte og brim',
         description: 'For figurer som trenger både ekstra feste og støtte.',
-        defaultInfill: 10,
+        defaultInfill: 15,
     },
     {
         id: 'profile5.ini',
@@ -133,8 +133,8 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
         const nozzleDiameter = parseNum(ini.nozzle_diameter, 0.4);
         const filamentDiameter = parseNum(ini.filament_diameter, 1.75);
         const wallLoops = Math.max(1, Math.round(parseNum(ini.perimeters, 3)));
-        const topShellLayers = Math.max(2, Math.round(parseNum(ini.top_solid_layers, 5)));
-        const bottomShellLayers = Math.max(2, Math.round(parseNum(ini.bottom_solid_layers, 4)));
+        const topShellLayers = Math.max(6, Math.round(parseNum(ini.top_solid_layers, 6)));
+        const bottomShellLayers = Math.max(4, Math.round(parseNum(ini.bottom_solid_layers, 4)));
         const nozzleTemp = Math.round(parseNum(ini.temperature, 215));
         const firstLayerNozzleTemp = Math.round(parseNum(ini.first_layer_temperature, nozzleTemp));
         const bedTemp = Math.round(parseNum(ini.bed_temperature, 65));
@@ -176,6 +176,7 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
                 bottom_shell_layers: bottomShellLayers,
                 infill_density: infillPercent / 100,
                 sparse_infill_pattern: infillPattern,
+                infill_wall_overlap: 25,
                 nozzle_diameter: nozzleDiameter,
                 filament_diameter: filamentDiameter,
                 nozzle_temperature: nozzleTemp,

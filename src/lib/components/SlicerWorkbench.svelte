@@ -27,7 +27,7 @@
     let scalePercent = 100;
     let baseCutMm = 0;
     let layerHeightMm = 0.2;
-    let infillPercent = 10;
+    let infillPercent = 15;
     let infillPattern = 'cubic';
     let primeMode: PrimeMode = 'line';
     let slowFirstLayer = true;
