@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
+import type { SlicerTuning } from '$lib/slicerTuning';
 
 export interface SlicerProfile {
     id: string;
@@ -279,13 +280,20 @@ export async function sliceInBrowser(
     profile: SlicerProfile,
     overrides: SliceOverrides,
     onProgress?: (done: number, total: number, phase: 'load' | 'slice') => void,
+    printerTuning?: Partial<SlicerTuning> | null,
 ): Promise<SliceOutcome> {
     const client = await getSlicerClient();
 
-    const baseWallLoops = Math.max(4, Number(profile.params.wall_loops ?? 4));
+    const mergedBase: Record<string, unknown> = {
+        ...profile.params,
+        ...(printerTuning ?? {}),
+    };
+    const baseWallLoops = Math.max(1, Number(mergedBase.wall_loops ?? 4));
+    const baseFirstSpeed = Math.max(10, Number(mergedBase.first_layer_speed ?? 25));
+    const baseFirstInfillSpeed = Math.max(10, Number(mergedBase.initial_layer_infill_speed ?? 30));
     const baseStartGcode =
-        typeof profile.params.machine_start_gcode === 'string'
-            ? profile.params.machine_start_gcode
+        typeof mergedBase.machine_start_gcode === 'string'
+            ? mergedBase.machine_start_gcode
             : '';
     const useSkirt = overrides.primeMode === 'skirt';
 
@@ -294,7 +302,7 @@ export async function sliceInBrowser(
         line_width: 0.45,
         nozzle_diameter: 0.4,
         filament_diameter: 1.75,
-        ...profile.params,
+        ...mergedBase,
         layer_height: overrides.layerHeightMm,
         infill_density: Math.max(0, Math.min(1, overrides.infillPercent / 100)),
         sparse_infill_pattern: overrides.infillPattern || 'cubic',
@@ -310,10 +318,10 @@ export async function sliceInBrowser(
             : {}),
         enable_support: overrides.supports,
         support_style: overrides.supportStyle === 'tree' ? 'tree' : 'grid',
-        brim_width: overrides.brim ? Math.max(6, Number(profile.params.brim_width ?? 0) || 6) : 0,
+        brim_width: overrides.brim ? Math.max(6, Number(mergedBase.brim_width ?? 0) || 6) : 0,
         wall_loops: overrides.strongWalls ? Math.max(5, baseWallLoops + 1) : baseWallLoops,
-        first_layer_speed: overrides.slowFirstLayer ? 25 : 60,
-        initial_layer_infill_speed: overrides.slowFirstLayer ? 30 : 60,
+        first_layer_speed: overrides.slowFirstLayer ? baseFirstSpeed : Math.max(60, baseFirstSpeed),
+        initial_layer_infill_speed: overrides.slowFirstLayer ? baseFirstInfillSpeed : Math.max(60, baseFirstInfillSpeed),
         z_hop: overrides.zHop ? 0.4 : 0,
     };
 

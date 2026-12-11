@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { createEventDispatcher } from 'svelte';
     import {
         printers,
         isAdmin,
@@ -10,6 +11,8 @@
     import type { Printer } from '$lib/types/Printer';
 
     export let selectedPrinterName: string = '';
+
+    const dispatch = createEventDispatcher<{ openTuning: { printer: string } }>();
 
     $: free = $printers.filter((p) => p.state?.text === 'Operational');
     $: printing = $printers.filter((p) => p.state?.text === 'Printing');
@@ -203,16 +206,26 @@
             {/if}
         </div>
         {#if $isAdmin}
-            <button
-                type="button"
-                class="add-btn"
-                on:click={() => {
-                    showAddForm = !showAddForm;
-                    addError = '';
-                }}
-            >
-                {showAddForm ? 'Lukk' : '+ Legg til skriver'}
-            </button>
+            <div class="admin-header-btns">
+                <button
+                    type="button"
+                    class="tuning-btn"
+                    on:click={() => dispatch('openTuning', { printer: '' })}
+                    title="Finjuster slicer-profil for alle eller enkelte skrivere"
+                >
+                    ⚙ Slicer-tuning
+                </button>
+                <button
+                    type="button"
+                    class="add-btn"
+                    on:click={() => {
+                        showAddForm = !showAddForm;
+                        addError = '';
+                    }}
+                >
+                    {showAddForm ? 'Lukk' : '+ Legg til skriver'}
+                </button>
+            </div>
         {/if}
     </div>
 
@@ -370,6 +383,21 @@
                 <span>❄️ Slå av varme</span>
                 <small>0°C</small>
             </button>
+            {#if $isAdmin}
+                <button
+                    type="button"
+                    role="menuitem"
+                    class="ctx-item ctx-sep"
+                    on:click={() => {
+                        const target = ctxMenu?.printer.printer ?? '';
+                        closeContextMenu();
+                        dispatch('openTuning', { printer: target });
+                    }}
+                >
+                    <span>⚙ Finjuster profil</span>
+                    <small>Admin</small>
+                </button>
+            {/if}
             {#if !menuReady}
                 <div class="ctx-note">
                     {ctxMenu.printer.state?.text === 'Printing'
@@ -442,6 +470,29 @@
         background: #f1f5f9;
         color: #64748b;
         border-color: #e2e8f0;
+    }
+    .admin-header-btns {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .tuning-btn {
+        padding: 6px 12px;
+        border: 1px solid #207770;
+        background: #ffffff;
+        color: #207770;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .tuning-btn:hover {
+        background: #f0fdfa;
+    }
+    .ctx-sep {
+        border-top: 1px solid #e2e8f0;
+        margin-top: 2px;
+        padding-top: 8px;
     }
     .add-btn {
         padding: 6px 12px;

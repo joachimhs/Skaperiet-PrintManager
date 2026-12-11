@@ -18,10 +18,22 @@
         type PreparedStl,
     } from '$lib/browserSlicer';
 
+    import type { SlicerTuning } from '$lib/slicerTuning';
+
     export let selectedPrinterName: string = '';
+    export let tuningVersion: number = 0;
 
     let profiles: SlicerProfile[] = [];
+    let defaultTuning: SlicerTuning | null = null;
+    let printerTunings: Record<string, SlicerTuning> = {};
+    let lastSlicedTuningKey = '';
     $: baseProfile = profiles[0] ?? null;
+    $: activeTuning =
+        (selectedPrinterName && printerTunings[selectedPrinterName]) || defaultTuning;
+    $: activeTuningKey = JSON.stringify(activeTuning ?? null);
+    $: if (sliceResult && lastSlicedTuningKey && activeTuningKey !== lastSlicedTuningKey) {
+        sliceDirty = true;
+    }
 
     // ── Enkle overstyringer (barna kan ikke skru opp hastigheten) ────────────
     let scalePercent = 100;
@@ -510,9 +522,11 @@
                     slicePhase = phase;
                     if (total > 0) progressPct = Math.min(100, Math.round((done / total) * 100));
                 },
+                activeTuning,
             );
             sliceResult = outcome;
             sliceDirty = false;
+            lastSlicedTuningKey = activeTuningKey;
             if (viewMode === 'first-layer') {
                 visibleLayer = 1;
                 singleLayerOnly = true;
@@ -570,7 +584,7 @@
         }
     }
 
-    onMount(async () => {
+    async function loadProfilesAndTuning() {
         try {
             const res = await fetch('/api/slicer-profiles');
             if (res.ok) {
@@ -578,10 +592,24 @@
                 if (Array.isArray(data.profiles) && data.profiles.length > 0) {
                     profiles = data.profiles;
                 }
+                if (data.defaultTuning) defaultTuning = data.defaultTuning;
+                if (data.printerTunings && typeof data.printerTunings === 'object') {
+                    printerTunings = data.printerTunings;
+                }
             }
         } catch (err) {
             console.error('Kunne ikke hente slicer-profiler:', err);
         }
+    }
+
+    let prevTuningVersion = tuningVersion;
+    $: if (tuningVersion !== prevTuningVersion) {
+        prevTuningVersion = tuningVersion;
+        loadProfilesAndTuning();
+    }
+
+    onMount(async () => {
+        await loadProfilesAndTuning();
     });
 
     onDestroy(() => {

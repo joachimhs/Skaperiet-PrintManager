@@ -8,11 +8,15 @@
     } from '$lib/stores/printerStore';
     import { onMount, onDestroy } from 'svelte';
     import LoginModal from '$lib/components/LoginModal.svelte';
+    import SlicerTuningModal from '$lib/components/SlicerTuningModal.svelte';
     import PrinterStatusBar from '$lib/components/PrinterStatusBar.svelte';
     import SlicerWorkbench from '$lib/components/SlicerWorkbench.svelte';
 
     let selectedPrinterName = '';
     let showLoginModal = false;
+    let showTuningModal = false;
+    let tuningInitialPrinter = '';
+    let tuningVersion = 0;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
 
     onMount(async () => {
@@ -61,13 +65,27 @@
     </div>
 
     <div class="page-content">
-        <PrinterStatusBar bind:selectedPrinterName />
-        <SlicerWorkbench bind:selectedPrinterName />
+        <PrinterStatusBar
+            bind:selectedPrinterName
+            on:openTuning={(e) => {
+                tuningInitialPrinter = e.detail.printer;
+                showTuningModal = true;
+            }}
+        />
+        <SlicerWorkbench bind:selectedPrinterName {tuningVersion} />
     </div>
 </main>
 
 {#if showLoginModal}
     <LoginModal on:close={() => (showLoginModal = false)} />
+{/if}
+
+{#if showTuningModal && $isAdmin}
+    <SlicerTuningModal
+        initialPrinter={tuningInitialPrinter}
+        on:close={() => (showTuningModal = false)}
+        on:saved={() => (tuningVersion += 1)}
+    />
 {/if}
 
 <style>
