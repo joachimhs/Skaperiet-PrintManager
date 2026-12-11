@@ -282,7 +282,7 @@ export async function sliceInBrowser(
 ): Promise<SliceOutcome> {
     const client = await getSlicerClient();
 
-    const baseWallLoops = Math.max(1, Number(profile.params.wall_loops ?? 3));
+    const baseWallLoops = Math.max(4, Number(profile.params.wall_loops ?? 4));
     const baseStartGcode =
         typeof profile.params.machine_start_gcode === 'string'
             ? profile.params.machine_start_gcode
@@ -311,7 +311,7 @@ export async function sliceInBrowser(
         enable_support: overrides.supports,
         support_style: overrides.supportStyle === 'tree' ? 'tree' : 'grid',
         brim_width: overrides.brim ? Math.max(6, Number(profile.params.brim_width ?? 0) || 6) : 0,
-        wall_loops: overrides.strongWalls ? Math.max(4, baseWallLoops + 1) : baseWallLoops,
+        wall_loops: overrides.strongWalls ? Math.max(5, baseWallLoops + 1) : baseWallLoops,
         first_layer_speed: overrides.slowFirstLayer ? 25 : 60,
         initial_layer_infill_speed: overrides.slowFirstLayer ? 30 : 60,
         z_hop: overrides.zHop ? 0.4 : 0,

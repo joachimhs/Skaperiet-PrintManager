@@ -132,8 +132,8 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
         const supports = parseNum(ini.support_material, 0) > 0;
         const nozzleDiameter = parseNum(ini.nozzle_diameter, 0.4);
         const filamentDiameter = parseNum(ini.filament_diameter, 1.75);
-        const wallLoops = Math.max(1, Math.round(parseNum(ini.perimeters, 3)));
-        const topShellLayers = Math.max(6, Math.round(parseNum(ini.top_solid_layers, 6)));
+        const wallLoops = Math.max(4, Math.round(parseNum(ini.perimeters, 4)));
+        const topShellLayers = Math.max(7, Math.round(parseNum(ini.top_solid_layers, 7)));
         const bottomShellLayers = Math.max(4, Math.round(parseNum(ini.bottom_solid_layers, 4)));
         const nozzleTemp = Math.round(parseNum(ini.temperature, 215));
         const firstLayerNozzleTemp = Math.round(parseNum(ini.first_layer_temperature, nozzleTemp));
@@ -141,15 +141,17 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
         const firstLayerBedTemp = Math.round(parseNum(ini.first_layer_bed_temperature, bedTemp));
         const bed = parseBedSize(ini.bed_shape);
 
-        // Neptune 4-hastigheter fra profile*.ini (med trygt, tregt 1. lag)
-        const innerWallSpeed = Math.round(parseNum(ini.perimeter_speed, 200));
+        // Trygge, raske Neptune 4-hastigheter innenfor smeltegrensen til PLA (~13,5 mm³/s)
+        // slik at three-slicer (som mangler max_volumetric_speed-brems) ikke underekstruderer.
+        const innerWallSpeed = Math.min(140, Math.round(parseNum(ini.perimeter_speed, 140)));
         const extRaw = ini.external_perimeter_speed?.trim() ?? '';
-        const outerWallSpeed = extRaw.endsWith('%')
-            ? Math.round((innerWallSpeed * parseNum(extRaw, 60)) / 100)
-            : Math.round(parseNum(extRaw, 120));
-        const sparseInfillSpeed = Math.round(parseNum(ini.infill_speed, 250));
-        const solidInfillSpeed = Math.round(parseNum(ini.solid_infill_speed, 250));
-        const topSurfaceSpeed = Math.round(parseNum(ini.top_solid_infill_speed, 125));
+        const outerWallRaw = extRaw.endsWith('%')
+            ? Math.round((parseNum(ini.perimeter_speed, 200) * parseNum(extRaw, 60)) / 100)
+            : Math.round(parseNum(extRaw, 90));
+        const outerWallSpeed = Math.min(90, outerWallRaw);
+        const sparseInfillSpeed = Math.min(150, Math.round(parseNum(ini.infill_speed, 150)));
+        const solidInfillSpeed = Math.min(150, Math.round(parseNum(ini.solid_infill_speed, 150)));
+        const topSurfaceSpeed = Math.min(90, Math.round(parseNum(ini.top_solid_infill_speed, 90)));
         const travelSpeed = Math.round(parseNum(ini.travel_speed, 250));
         const retractLength = parseNum(ini.retract_length, 0.8);
         const retractSpeed = Math.round(parseNum(ini.retract_speed, 40));
@@ -177,6 +179,7 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
                 infill_density: infillPercent / 100,
                 sparse_infill_pattern: infillPattern,
                 infill_wall_overlap: 25,
+                flow_ratio: 1.03,
                 nozzle_diameter: nozzleDiameter,
                 filament_diameter: filamentDiameter,
                 nozzle_temperature: nozzleTemp,
