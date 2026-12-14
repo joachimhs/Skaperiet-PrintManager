@@ -90,6 +90,12 @@ export interface SlicedLayer {
     paths?: Float32Array;
 }
 
+export interface LayerMetrics {
+    layerHeightMm: number;
+    infillPercent: number;
+    fillKind: 'solid' | 'infill' | 'mixed' | 'none';
+}
+
 export interface SliceOutcome {
     gcode: string;
     layerCount: number;
@@ -406,6 +412,169 @@ export function injectColorChangePauses(
     }
 
     return out.join('\n');
+}
+
+function pointInPolygon2D(px: number, py: number, poly: Array<[number, number]>): boolean {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const xi = poly[i][0], yi = poly[i][1];
+        const xj = poly[j][0], yj = poly[j][1];
+        const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi;
+        if (intersect) inside = !inside;
+    }
+    return inside;
+}
+
+/**
+ * Regner ut faktisk laghøyde (mm) og estimert fyllgrad (%) for et gitt 0-basert lag
+ * ut fra `layers[index].z` og `layers[index].paths`.
+ */
+export function getLayerMetrics(
+    layers: SlicedLayer[] | undefined,
+    index: number,
+    lineWidthMm = 0.45,
+): LayerMetrics | null {
+    if (!layers || index < 0 || index >= layers.length) return null;
+    const layer = layers[index];
+    const prevZ = index > 0 ? layers[index - 1].z : 0;
+    const rawDz = layer.z - prevZ;
+    const layerHeightMm = Number.isFinite(rawDz) && rawDz > 0.001
+        ? Math.round(rawDz * 100) / 100
+        : 0;
+
+    const paths = layer.paths;
+    if (!paths || paths.length < 8) {
+        return { layerHeightMm, infillPercent: 0, fillKind: 'none' };
+    }
+
+    let infillLen = 0;
+    let solidLen = 0;
+    let fillMinX = Infinity, fillMaxX = -Infinity, fillMinY = Infinity, fillMaxY = -Infinity;
+
+    const wallLoops: Array<Array<[number, number]>> = [];
+    let curLoop: Array<[number, number]> = [];
+    const flushLoop = () => {
+        if (curLoop.length >= 4) wallLoops.push(curLoop);
+        curLoop = [];
+    };
+
+    for (let i = 0; i + 7 < paths.length; i += 8) {
+        const role = Math.floor(paths[i + 3]) & 15;
+        const x0 = paths[i], y0 = paths[i + 1];
+        const x1 = paths[i + 4], y1 = paths[i + 5];
+        const d = Math.hypot(x1 - x0, y1 - y0);
+
+        if (role === 1) {
+            if (curLoop.length === 0) {
+                curLoop.push([x0, y0], [x1, y1]);
+            } else {
+                const last = curLoop[curLoop.length - 1];
+                if (Math.hypot(last[0] - x0, last[1] - y0) < 0.08) {
+                    curLoop.push([x1, y1]);
+                } else {
+                    flushLoop();
+                    curLoop.push([x0, y0], [x1, y1]);
+                }
+            }
+            continue;
+        }
+
+        if (curLoop.length > 0) flushLoop();
+        if (role === 2) {
+            infillLen += d;
+            if (x0 < fillMinX) fillMinX = x0;
+            if (x1 < fillMinX) fillMinX = x1;
+            if (x0 > fillMaxX) fillMaxX = x0;
+            if (x1 > fillMaxX) fillMaxX = x1;
+            if (y0 < fillMinY) fillMinY = y0;
+            if (y1 < fillMinY) fillMinY = y1;
+            if (y0 > fillMaxY) fillMaxY = y0;
+            if (y1 > fillMaxY) fillMaxY = y1;
+        } else if (role === 3) {
+            solidLen += d;
+            if (x0 < fillMinX) fillMinX = x0;
+            if (x1 < fillMinX) fillMinX = x1;
+            if (x0 > fillMaxX) fillMaxX = x0;
+            if (x1 > fillMaxX) fillMaxX = x1;
+            if (y0 < fillMinY) fillMinY = y0;
+            if (y1 < fillMinY) fillMinY = y1;
+            if (y0 > fillMaxY) fillMaxY = y0;
+            if (y1 > fillMaxY) fillMaxY = y1;
+        }
+    }
+    if (curLoop.length > 0) flushLoop();
+
+    if (infillLen <= 0.01 && solidLen <= 0.01) {
+        return { layerHeightMm, infillPercent: 0, fillKind: 'none' };
+    }
+    if (infillLen <= 0.01 && solidLen > 0.01) {
+        return { layerHeightMm, infillPercent: 100, fillKind: 'solid' };
+    }
+
+    const polyInfo = wallLoops
+        .map((pts) => {
+            let area2 = 0;
+            let perim = 0;
+            for (let k = 0; k < pts.length - 1; k++) {
+                area2 += pts[k][0] * pts[k + 1][1] - pts[k + 1][0] * pts[k][1];
+                perim += Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]);
+            }
+            return { pts, area: Math.abs(area2) / 2, perim };
+        })
+        .filter((p) => p.area > 0.5 && p.perim > 1)
+        .sort((a, b) => b.area - a.area);
+
+    let interiorArea = 0;
+    if (polyInfo.length > 0) {
+        const parent = new Array<number>(polyInfo.length).fill(-1);
+        const isConcentricChild = new Array<boolean>(polyInfo.length).fill(false);
+        const hasConcentricChild = new Array<boolean>(polyInfo.length).fill(false);
+
+        for (let i = 1; i < polyInfo.length; i++) {
+            const pt = polyInfo[i].pts[0];
+            for (let j = i - 1; j >= 0; j--) {
+                if (pointInPolygon2D(pt[0], pt[1], polyInfo[j].pts)) {
+                    parent[i] = j;
+                    const deltaA = polyInfo[j].area - polyInfo[i].area;
+                    const approxGap = deltaA / Math.max(1, (polyInfo[j].perim + polyInfo[i].perim) / 2);
+                    if (approxGap <= lineWidthMm * 2.2) {
+                        isConcentricChild[i] = true;
+                        hasConcentricChild[j] = true;
+                    }
+                    break;
+                }
+            }
+        }
+
+        const contourDepth = new Array<number>(polyInfo.length).fill(0);
+        for (let i = 0; i < polyInfo.length; i++) {
+            if (parent[i] === -1) {
+                contourDepth[i] = 0;
+            } else {
+                contourDepth[i] = contourDepth[parent[i]] + (isConcentricChild[i] ? 0 : 1);
+            }
+        }
+
+        for (let i = 0; i < polyInfo.length; i++) {
+            if (contourDepth[i] % 2 === 0) {
+                if (!hasConcentricChild[i]) interiorArea += polyInfo[i].area;
+            } else {
+                if (!isConcentricChild[i]) interiorArea -= polyInfo[i].area;
+            }
+        }
+    }
+
+    if (interiorArea <= 1 && Number.isFinite(fillMinX)) {
+        interiorArea = Math.max(1, (fillMaxX - fillMinX) * (fillMaxY - fillMinY));
+    }
+
+    const fillArea = (infillLen + solidLen) * lineWidthMm;
+    const infillPercent = interiorArea > 0
+        ? Math.max(1, Math.min(100, Math.round((fillArea / interiorArea) * 100)))
+        : 0;
+    const fillKind: LayerMetrics['fillKind'] = solidLen > 0.01 ? 'mixed' : 'infill';
+
+    return { layerHeightMm, infillPercent, fillKind };
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

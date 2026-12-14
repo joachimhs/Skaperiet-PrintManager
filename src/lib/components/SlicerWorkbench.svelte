@@ -10,6 +10,7 @@
         sliceInBrowser,
         cancelBrowserSlice,
         formatPrintTime,
+        getLayerMetrics,
         injectColorChangePauses,
         INFILL_PATTERNS,
         type PrimeMode,
@@ -79,6 +80,9 @@
     let visibleLayer = 1;
     let singleLayerOnly = false;
     let showTravel = false;
+    $: activeLayerMetrics = sliceResult?.layers
+        ? getLayerMetrics(sliceResult.layers, visibleLayer - 1)
+        : null;
 
     let sending = false;
     let sendFeedback: { ok: boolean; text: string } | null = null;
@@ -908,7 +912,19 @@
                             <span class="layer-count">
                                 Lag <strong>{visibleLayer}</strong> av {sliceResult.layers.length}
                                 {#if sliceResult.layers[visibleLayer - 1]}
-                                    ({sliceResult.layers[visibleLayer - 1].z.toFixed(2)} mm)
+                                    · Z {sliceResult.layers[visibleLayer - 1].z.toFixed(2)} mm
+                                {/if}
+                                {#if activeLayerMetrics}
+                                    {#if activeLayerMetrics.layerHeightMm > 0}
+                                        · Laghøyde {activeLayerMetrics.layerHeightMm.toFixed(2)} mm
+                                    {/if}
+                                    · {#if activeLayerMetrics.fillKind === 'solid'}
+                                        Fyll 100 % (topp/bunn)
+                                    {:else if activeLayerMetrics.fillKind === 'none'}
+                                        Fyll 0 %
+                                    {:else}
+                                        Fyll ~{activeLayerMetrics.infillPercent} %
+                                    {/if}
                                 {/if}
                             </span>
                             <div class="layer-toggles">
