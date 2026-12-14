@@ -26,9 +26,18 @@
         return list.length > 3 ? `${shown} + ${list.length - 3} til` : shown;
     }
 
-    $: free = $printers.filter((printer) => printer.state?.text === 'Operational');
-    $: printing = $printers.filter((printer) => printer.state?.text === 'Printing');
-    $: unavailable = $printers.filter((printer) => printer.state?.text !== 'Operational' && printer.state?.text !== 'Printing');
+    function isPrinterPaused(printer: Printer): boolean {
+        return (
+            printer.state?.text === 'Paused' ||
+            printer.state?.text === 'Pausing' ||
+            Boolean(printer.state?.flags?.paused)
+        );
+    }
+
+    $: free = $printers.filter((printer) => printer.state?.text === 'Operational' && !isPrinterPaused(printer));
+    $: waiting = $printers.filter((printer) => isPrinterPaused(printer));
+    $: printing = $printers.filter((printer) => printer.state?.text === 'Printing' && !isPrinterPaused(printer));
+    $: unavailable = $printers.filter((printer) => printer.state?.text !== 'Operational' && printer.state?.text !== 'Printing' && !isPrinterPaused(printer));
     $: nextDone = printing
         .map((printer) => ({printer, minutes: minutesLeft(printer)}))
         .filter((candidate): candidate is {printer: Printer; minutes: number} => candidate.minutes !== null)
@@ -64,6 +73,14 @@
                 <div class="tile-note">Ingen av printerne melder fremdrift</div>
             {/if}
         </div>
+
+        {#if waiting.length > 0}
+            <div class="tile tile-attention">
+                <div class="tile-label">Venter på handling</div>
+                <div class="tile-value tile-value-warn">{waiting.length}</div>
+                <div class="tile-note">Printer {names(waiting)} (f.eks. fargeskift / pause)</div>
+            </div>
+        {/if}
 
         <div class="tile">
             <div class="tile-label">Skriver ut</div>
@@ -115,6 +132,15 @@
 
     .tile-value-bad {
         color: #b05555;
+    }
+
+    .tile-attention {
+        border-left-color: #d97706;
+        background: #fffbeb;
+    }
+
+    .tile-value-warn {
+        color: #b45309;
     }
 
     .tile-value-muted {

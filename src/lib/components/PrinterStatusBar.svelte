@@ -14,10 +14,27 @@
 
     const dispatch = createEventDispatcher<{ openTuning: { printer: string } }>();
 
-    $: free = $printers.filter((p) => p.state?.text === 'Operational');
-    $: printing = $printers.filter((p) => p.state?.text === 'Printing');
+    function isPrinterPaused(p: Printer): boolean {
+        return (
+            p.state?.text === 'Paused' ||
+            p.state?.text === 'Pausing' ||
+            Boolean(p.state?.flags?.paused)
+        );
+    }
+
+    function pauseReason(p: Printer): string {
+        const msg = p.printStatus?.message?.trim() ?? '';
+        if (msg && msg !== 'Printing' && msg !== 'Pauset' && msg !== 'Paused') {
+            return msg;
+        }
+        return 'Venter på bruker (pauset)';
+    }
+
+    $: free = $printers.filter((p) => p.state?.text === 'Operational' && !isPrinterPaused(p));
+    $: waiting = $printers.filter((p) => isPrinterPaused(p));
+    $: printing = $printers.filter((p) => p.state?.text === 'Printing' && !isPrinterPaused(p));
     $: unavailable = $printers.filter(
-        (p) => p.state?.text !== 'Operational' && p.state?.text !== 'Printing',
+        (p) => p.state?.text !== 'Operational' && p.state?.text !== 'Printing' && !isPrinterPaused(p),
     );
     $: nextDone = printing
         .map((printer) => ({ printer, minutes: minutesLeft(printer) }))
@@ -67,7 +84,7 @@
         ctxMenu = null;
     }
 
-    async function runPrinterCommand(p: Printer, action: 'preheat-pla' | 'cooldown') {
+    async function runPrinterCommand(p: Printer, action: 'preheat-pla' | 'cooldown' | 'resume') {
         closeContextMenu();
         if (cmdBusy) return;
         cmdBusy = true;
@@ -187,6 +204,11 @@
                             Neste ledig om <strong>{formatMin(nextDone.minutes)}</strong> (#{nextDone.printer.number})
                         </span>
                     {/if}
+                    {#if waiting.length > 0}
+                        <span class="stat-pill attention">
+                            ⚠ <strong>{waiting.length}</strong> venter på handling
+                        </span>
+                    {/if}
                     {#if printing.length > 0}
                         <span class="stat-pill warn">
                             <strong>{printing.length}</strong> skriver ut
@@ -241,8 +263,9 @@
 
     <div class="printer-cards">
         {#each $printers as p (p.number ?? p.printer)}
-            {@const isReady = p.state?.text === 'Operational'}
-            {@const isPrinting = p.state?.text === 'Printing'}
+            {@const isPaused = isPrinterPaused(p)}
+            {@const isReady = p.state?.text === 'Operational' && !isPaused}
+            {@const isPrinting = p.state?.text === 'Printing' && !isPaused}
             {@const isSelected = selectedPrinterName === p.printer && isReady}
             {@const left = isPrinting ? minutesLeft(p) : null}
             {@const nozzleActual = Math.round(p.temperature?.tool0?.actual ?? 0)}
@@ -269,8 +292,9 @@
                 <div
                     class="pcard"
                     class:ready={isReady}
+                    class:paused={isPaused}
                     class:printing={isPrinting}
-                    class:offline={!isReady && !isPrinting}
+                    class:offline={!isReady && !isPrinting && !isPaused}
                     class:selected={isSelected}
                     role="button"
                     tabindex={isReady ? 0 : -1}
@@ -292,9 +316,11 @@
                             <span class="pnum">#{p.number ?? '?'}</span>
                             <span class="pname">{p.printer}</span>
                         </div>
-                        <span class="badge" class:ready={isReady} class:printing={isPrinting}>
+                        <span class="badge" class:ready={isReady} class:paused={isPaused} class:printing={isPrinting}>
                             {#if isReady}
                                 {isSelected ? 'Valgt ✓' : 'Ledig'}
+                            {:else if isPaused}
+                                ⚠ Venter
                             {:else if isPrinting}
                                 {p.printStatus ? `${Math.round(p.printStatus.progress * 100)}%` : 'Skriver ut'}
                             {:else}
@@ -312,16 +338,34 @@
                         </span>
                     </div>
 
-                    {#if isPrinting && p.printStatus}
+                    {#if isPaused}
+                        <div class="pause-banner">
+                            <span class="pause-reason" title={pauseReason(p)}>⚠ {pauseReason(p)}</span>
+                            <button
+                                type="button"
+                                class="btn-resume"
+                                disabled={cmdBusy}
+                                on:click|stopPropagation={() => runPrinterCommand(p, 'resume')}
+                                title="Send RESUME til skriveren etter filamentbytte"
+                            >
+                                ▶ Fortsett
+                            </button>
+                        </div>
+                    {/if}
+
+                    {#if (isPrinting || isPaused) && p.printStatus}
                         <div class="progress-wrap">
                             <div
                                 class="progress-fill"
+                                class:paused-fill={isPaused}
                                 style="width: {Math.round((p.printStatus.progress || 0) * 100)}%"
                             ></div>
                         </div>
                         <div class="print-meta" title={p.printStatus.filename}>
                             <span class="pfile">{p.printStatus.filename}</span>
-                            {#if left !== null}
+                            {#if isPaused}
+                                <span class="pleft">{Math.round((p.printStatus.progress || 0) * 100)}%</span>
+                            {:else if left !== null}
                                 <span class="pleft">~{formatMin(left)}</span>
                             {/if}
                         </div>
@@ -351,7 +395,8 @@
     </div>
 
     {#if ctxMenu}
-        {@const menuReady = ctxMenu.printer.state?.text === 'Operational'}
+        {@const menuPaused = isPrinterPaused(ctxMenu.printer)}
+        {@const menuReady = ctxMenu.printer.state?.text === 'Operational' && !menuPaused}
         <!-- svelte-ignore a11y-click-events-have-key-events -->
         <!-- svelte-ignore a11y-no-static-element-interactions -->
         <div
@@ -363,6 +408,18 @@
             <div class="ctx-header">
                 #{ctxMenu.printer.number ?? '?'} {ctxMenu.printer.printer}
             </div>
+            {#if menuPaused}
+                <button
+                    type="button"
+                    role="menuitem"
+                    class="ctx-item"
+                    disabled={cmdBusy}
+                    on:click={() => ctxMenu && runPrinterCommand(ctxMenu.printer, 'resume')}
+                >
+                    <span>▶ Fortsett utskrift</span>
+                    <small>RESUME</small>
+                </button>
+            {/if}
             <button
                 type="button"
                 role="menuitem"
@@ -398,7 +455,7 @@
                     <small>Admin</small>
                 </button>
             {/if}
-            {#if !menuReady}
+            {#if !menuReady && !menuPaused}
                 <div class="ctx-note">
                     {ctxMenu.printer.state?.text === 'Printing'
                         ? 'Kan ikke endres mens skriveren printer.'
@@ -460,6 +517,12 @@
         background: #fef3c7;
         color: #92400e;
         border-color: #fde68a;
+    }
+    .stat-pill.attention {
+        background: #ffedd5;
+        color: #9a3412;
+        border-color: #fb923c;
+        font-weight: 700;
     }
     .stat-pill.bad {
         background: #fee2e2;
@@ -556,6 +619,11 @@
         border-color: #fde68a;
         background: #fffbeb;
     }
+    .pcard.paused {
+        border-color: #f97316;
+        background: #fff7ed;
+        box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.2);
+    }
     .pcard.offline {
         opacity: 0.65;
         background: #f8fafc;
@@ -606,6 +674,47 @@
     .badge.printing {
         background: #fef3c7;
         color: #92400e;
+    }
+    .badge.paused {
+        background: #ea580c;
+        color: #ffffff;
+    }
+    .pause-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 4px 6px;
+        border-radius: 6px;
+        background: #ffedd5;
+        border: 1px solid #fdba74;
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #9a3412;
+    }
+    .pause-reason {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .btn-resume {
+        padding: 2px 7px;
+        border: none;
+        border-radius: 5px;
+        background: #ea580c;
+        color: #ffffff;
+        font-size: 11px;
+        font-weight: 700;
+        font-family: inherit;
+        cursor: pointer;
+        flex-shrink: 0;
+    }
+    .btn-resume:hover:not(:disabled) {
+        background: #c2410c;
+    }
+    .btn-resume:disabled {
+        opacity: 0.6;
+        cursor: wait;
     }
     .pcard-temps {
         display: flex;
@@ -698,6 +807,9 @@
         height: 100%;
         background: #d97706;
         border-radius: 999px;
+    }
+    .progress-fill.paused-fill {
+        background: #ea580c;
     }
     .print-meta {
         display: flex;

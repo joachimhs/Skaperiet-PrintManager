@@ -3,15 +3,16 @@ import type { Printer } from '$lib/types/Printer';
 import { getPrinters } from '$lib/server/printerStorage';
 
 
+const PRINTER_FETCH_TIMEOUT_MS = 2000;
+
 export const GET: RequestHandler = async () => {
     const physicalPrinters = getPrinters();
     const printerData = await Promise.all(physicalPrinters.map(async (printer) => {
-        console.log('-----');
-        console.log(printer);
-        console.log(printer.ip);
         const printerIP = printer.ip;
         try {
-            const response = await fetch(`${printerIP}/api/printer`);
+            const response = await fetch(`${printerIP}/api/printer`, {
+                signal: AbortSignal.timeout(PRINTER_FETCH_TIMEOUT_MS),
+            });
             const data = await response.json();
             let returnData: Printer = {
                 number: printer.number,
@@ -22,20 +23,35 @@ export const GET: RequestHandler = async () => {
             };
 
 
-            if (data.state.text === "Printing") {
-                const printingStatus = await fetch(`${printerIP}/printer/objects/query?print_stats&display_status`);
-                const printingData = await printingStatus.json();
+            const isPaused =
+                data.state?.text === 'Paused' ||
+                data.state?.text === 'Pausing' ||
+                Boolean(data.state?.flags?.paused);
+            const isPrinting = data.state?.text === 'Printing' || Boolean(data.state?.flags?.printing);
 
-                if (printingData?.result?.status?.display_status?.message === 'Printing') {
-                    // @ts-ignore
-                    returnData.printStatus = {
-                        progress: printingData.result.status.display_status.progress,
-                        message: printingData.result.status.display_status.message,
-                        printDuration: printingData.result.status.print_stats.print_duration,
-                        totalDuration: printingData.result.status.print_stats.total_duration,
-                        filamentUsed: printingData.result.status.print_stats.filament_used,
-                        filename: printingData.result.status.print_stats.filename
+            if (isPrinting || isPaused) {
+                try {
+                    const printingStatus = await fetch(`${printerIP}/printer/objects/query?print_stats&display_status`, {
+                        signal: AbortSignal.timeout(PRINTER_FETCH_TIMEOUT_MS),
+                    });
+                    const printingData = await printingStatus.json();
+                    const statusObj = printingData?.result?.status;
+                    const disp = statusObj?.display_status;
+                    const stats = statusObj?.print_stats;
+
+                    if (stats || disp) {
+                        // @ts-ignore
+                        returnData.printStatus = {
+                            progress: disp?.progress ?? 0,
+                            message: disp?.message || (isPaused ? 'Pauset' : 'Printing'),
+                            printDuration: stats?.print_duration ?? 0,
+                            totalDuration: stats?.total_duration ?? 0,
+                            filamentUsed: stats?.filament_used ?? 0,
+                            filename: stats?.filename ?? '',
+                        };
                     }
+                } catch {
+                    // Behold grunnstatus fra /api/printer hvis objektoppslag feiler
                 }
             }
             return returnData;

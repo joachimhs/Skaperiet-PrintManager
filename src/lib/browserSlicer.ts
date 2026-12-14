@@ -405,6 +405,7 @@ export function injectColorChangePauses(
         if (matchedIdx !== null && targetZeroBased.has(matchedIdx)) {
             const oneBased = matchedIdx + 1;
             out.push(`; AKSE_COLOR_CHANGE_START lag ${oneBased}`);
+            out.push(`M117 Fargeskift (lag ${oneBased})`);
             out.push(`${command} ; Fargeskift / Color change at layer ${oneBased}`);
             out.push('; AKSE_COLOR_CHANGE_END');
         }

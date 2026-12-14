@@ -1,7 +1,7 @@
 import type { RequestHandler } from './$types';
 import { getPrinters } from '$lib/server/printerStorage';
 
-type PrinterAction = 'preheat-pla' | 'cooldown';
+type PrinterAction = 'preheat-pla' | 'cooldown' | 'resume';
 
 const ACTION_SCRIPTS: Record<PrinterAction, { script: string; label: (name: string) => string }> = {
     'preheat-pla': {
@@ -11,6 +11,10 @@ const ACTION_SCRIPTS: Record<PrinterAction, { script: string; label: (name: stri
     cooldown: {
         script: 'M104 S0\nM140 S0',
         label: (name) => `Slo av varmen på ${name}.`,
+    },
+    resume: {
+        script: 'M117\nRESUME',
+        label: (name) => `Fortsetter utskrift på ${name}.`,
     },
 };
 
