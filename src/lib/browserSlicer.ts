@@ -25,7 +25,10 @@ export interface InfillPatternOption {
 
 /** Infill-mønstre som er støttet direkte i three-slicer WASM-kjernen (KERNEL_PATTERNS). */
 export const INFILL_PATTERNS: InfillPatternOption[] = [
-    { id: 'cubic', label: 'Kubisk (Cubic)', hint: 'Standard — raskt med god 3D-styrke' },
+    { id: 'adaptivecubic', label: 'Adaptiv kubisk (anbefalt)', hint: 'Tett nær vegger og topp, grovere i midten — sparer tid og plast' },
+    { id: 'supportcubic', label: 'Støttekubisk (Support Cubic)', hint: 'Ekstra lett — tett kun rett under toppflater' },
+    { id: 'cubic', label: 'Kubisk (Cubic)', hint: 'Jevn 3D-styrke i hele figuren' },
+    { id: 'crosshatch', label: 'Kryssskravering (Crosshatch)', hint: 'Sterkt og stillegående uten kryssende linjer' },
     { id: 'honeycomb', label: 'Bikube (Honeycomb)', hint: 'Sterkt og flott bikubemønster' },
     { id: 'grid', label: 'Rutenett (Grid)', hint: 'Raskt og stabilt til det meste' },
     { id: 'gyroid', label: 'Gyroid', hint: 'Sterkt i alle retninger uten kryssende linjer' },
@@ -40,6 +43,7 @@ export type SupportStyle = 'grid' | 'tree';
 
 export interface SliceOverrides {
     layerHeightMm: number;
+    adaptiveLayerHeight: boolean;
     infillPercent: number;
     infillPattern: string;
     primeMode: PrimeMode;
@@ -49,6 +53,9 @@ export interface SliceOverrides {
     brim: boolean;
     strongWalls: boolean;
     zHop: boolean;
+    ironing: boolean;
+    vaseMode: boolean;
+    colorChangeLayers?: number[];
 }
 
 /**
@@ -250,6 +257,157 @@ export function formatPrintTime(seconds: number): string {
     return m === 0 ? `${h} t` : `${h} t ${m} min`;
 }
 
+/**
+ * Beregner variabel laghøyde langs Z-aksen fra en binær STL (Z-opp) i formatet
+ * `[fraZ_0, høyde_0, fraZ_1, høyde_1, ...]` som `three-slicer` tar i `variable_layer_heights`.
+ */
+export function computeAdaptiveLayerHeights(
+    stlBuffer: ArrayBuffer,
+    opts?: { minHeightMm?: number; maxHeightMm?: number; stepMm?: number },
+): number[] {
+    const minH = opts?.minHeightMm ?? 0.2;
+    const maxH = opts?.maxHeightMm ?? 0.28;
+    const step = opts?.stepMm ?? 0.02;
+    if (stlBuffer.byteLength < 84 || minH >= maxH) return [];
+
+    const dv = new DataView(stlBuffer);
+    const count = dv.getUint32(80, true);
+    if (count === 0 || 84 + count * 50 > stlBuffer.byteLength) return [];
+
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < count; i++) {
+        const base = 84 + i * 50;
+        for (let v = 0; v < 3; v++) {
+            const z = dv.getFloat32(base + 12 + v * 12 + 8, true);
+            if (z < minZ) minZ = z;
+            if (z > maxZ) maxZ = z;
+        }
+    }
+    const height = maxZ - minZ;
+    if (!Number.isFinite(height) || height < 1.6) {
+        return [0, minH];
+    }
+
+    const binSize = Math.max(0.5, height / 400);
+    const numBins = Math.max(2, Math.ceil(height / binSize));
+    const raw = new Float32Array(numBins);
+    raw.fill(maxH);
+
+    for (let i = 0; i < count; i++) {
+        const base = 84 + i * 50;
+        const ax = dv.getFloat32(base + 12, true);
+        const ay = dv.getFloat32(base + 16, true);
+        const az = dv.getFloat32(base + 20, true);
+        const bx = dv.getFloat32(base + 24, true);
+        const by = dv.getFloat32(base + 28, true);
+        const bz = dv.getFloat32(base + 32, true);
+        const cx = dv.getFloat32(base + 36, true);
+        const cy = dv.getFloat32(base + 40, true);
+        const cz = dv.getFloat32(base + 44, true);
+
+        const ux = bx - ax, uy = by - ay, uz = bz - az;
+        const vx = cx - ax, vy = cy - ay, vz = cz - az;
+        const nx = uy * vz - uz * vy;
+        const ny = uz * vx - ux * vz;
+        const nz = ux * vy - uy * vx;
+        const len = Math.hypot(nx, ny, nz);
+        if (len < 1e-7) continue;
+        const absNz = Math.abs(nz) / len;
+        if (absNz < 0.08) continue;
+
+        const zLo = Math.min(az, bz, cz) - minZ;
+        const zHi = Math.max(az, bz, cz) - minZ;
+
+        if (absNz > 0.985) {
+            if (zHi < 0.3) continue;
+            const b0 = Math.max(0, Math.floor((zLo - 0.6) / binSize));
+            const b1 = Math.min(numBins - 1, Math.floor((zHi + 0.6) / binSize));
+            for (let b = b0; b <= b1; b++) {
+                if (minH < raw[b]) raw[b] = minH;
+            }
+            continue;
+        }
+
+        const t = Math.min(1, Math.max(0, (absNz - 0.08) / (0.45 - 0.08)));
+        const target = maxH - t * (maxH - minH);
+        const b0 = Math.max(0, Math.floor(zLo / binSize));
+        const b1 = Math.min(numBins - 1, Math.floor(zHi / binSize));
+        for (let b = b0; b <= b1; b++) {
+            if (target < raw[b]) raw[b] = target;
+        }
+    }
+
+    const smoothed = new Float64Array(numBins);
+    for (let b = 0; b < numBins; b++) {
+        const prev = raw[Math.max(0, b - 1)];
+        const cur = raw[b];
+        const next = raw[Math.min(numBins - 1, b + 1)];
+        const avg = 0.25 * prev + 0.5 * cur + 0.25 * next;
+        const blended = Math.min(avg, cur + step);
+        const q = Math.round(blended / step) * step;
+        smoothed[b] = Math.round(Math.max(minH, Math.min(maxH, q)) * 100) / 100;
+    }
+
+    const bands: number[] = [];
+    let lastH = -1;
+    for (let b = 0; b < numBins; b++) {
+        const h = smoothed[b];
+        if (h !== lastH) {
+            const fromZ = Math.round(b * binSize * 100) / 100;
+            bands.push(fromZ, h);
+            lastH = h;
+        }
+    }
+    return bands;
+}
+
+/**
+ * Setter inn Klipper `PAUSE` for fargeskift rett før de angitte 1-baserte lagnumrene.
+ * Idempotent: eventuelle tidligere fargeskift-blokker fjernes først.
+ */
+export function injectColorChangePauses(
+    gcode: string,
+    layers: number[],
+    command = 'PAUSE',
+): string {
+    if (!gcode) return gcode;
+    const cleaned = gcode.replace(
+        /; AKSE_COLOR_CHANGE_START[^\n]*\n[\s\S]*?; AKSE_COLOR_CHANGE_END\n?/g,
+        '',
+    );
+    const uniqueLayers = [...new Set(layers.map((n) => Math.round(n)).filter((n) => Number.isFinite(n) && n >= 2))]
+        .sort((a, b) => a - b);
+    if (uniqueLayers.length === 0) return cleaned;
+
+    const targetZeroBased = new Set(uniqueLayers.map((n) => n - 1));
+    const lines = cleaned.split('\n');
+    const out: string[] = [];
+    let layerChangeCounter = -1;
+
+    for (const line of lines) {
+        const trimmed = line.trim();
+        let matchedIdx: number | null = null;
+        const m = /^;\s*LAYER(?:\s+|:)(\d+)\b/i.exec(trimmed);
+        if (m) {
+            matchedIdx = Number(m[1]);
+        } else if (/^;\s*LAYER_CHANGE\b/i.test(trimmed)) {
+            layerChangeCounter += 1;
+            matchedIdx = layerChangeCounter;
+        }
+
+        if (matchedIdx !== null && targetZeroBased.has(matchedIdx)) {
+            const oneBased = matchedIdx + 1;
+            out.push(`; AKSE_COLOR_CHANGE_START lag ${oneBased}`);
+            out.push(`${command} ; Fargeskift / Color change at layer ${oneBased}`);
+            out.push('; AKSE_COLOR_CHANGE_END');
+        }
+        out.push(line);
+    }
+
+    return out.join('\n');
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let workerClient: any = null;
 
@@ -296,6 +454,19 @@ export async function sliceInBrowser(
             ? mergedBase.machine_start_gcode
             : '';
     const useSkirt = overrides.primeMode === 'skirt';
+    const vaseMode = Boolean(overrides.vaseMode);
+    const adaptiveBands = overrides.adaptiveLayerHeight
+        ? computeAdaptiveLayerHeights(stlBuffer, { minHeightMm: 0.2, maxHeightMm: 0.28 })
+        : [];
+
+    const nozzleTemp = Number(mergedBase.nozzle_temp ?? mergedBase.nozzle_temperature ?? 215);
+    const firstNozzleTemp = Number(
+        mergedBase.first_layer_nozzle_temp ?? mergedBase.nozzle_temperature_initial_layer ?? nozzleTemp,
+    );
+    const bedTemp = Number(mergedBase.bed_temp ?? mergedBase.bed_temperature ?? 65);
+    const firstBedTemp = Number(
+        mergedBase.first_layer_bed_temp ?? mergedBase.bed_temperature_initial_layer ?? bedTemp,
+    );
 
     const params: Record<string, unknown> = {
         first_layer_height: 0.28,
@@ -303,9 +474,14 @@ export async function sliceInBrowser(
         nozzle_diameter: 0.4,
         filament_diameter: 1.75,
         ...mergedBase,
-        layer_height: overrides.layerHeightMm,
-        infill_density: Math.max(0, Math.min(1, overrides.infillPercent / 100)),
-        sparse_infill_pattern: overrides.infillPattern || 'cubic',
+        nozzle_temp: nozzleTemp,
+        first_layer_nozzle_temp: firstNozzleTemp,
+        bed_temp: bedTemp,
+        first_layer_bed_temp: firstBedTemp,
+        layer_height: overrides.adaptiveLayerHeight ? 0.2 : overrides.layerHeightMm,
+        ...(adaptiveBands.length >= 2 ? { variable_layer_heights: adaptiveBands } : {}),
+        infill_density: vaseMode ? 0 : Math.max(0, Math.min(1, overrides.infillPercent / 100)),
+        sparse_infill_pattern: overrides.infillPattern || 'adaptivecubic',
         skirt_loops: useSkirt ? 1 : 0,
         skirt_distance: 5,
         skirt_height: 1,
@@ -316,10 +492,13 @@ export async function sliceInBrowser(
                       : baseStartGcode,
               }
             : {}),
-        enable_support: overrides.supports,
+        enable_support: vaseMode ? false : overrides.supports,
         support_style: overrides.supportStyle === 'tree' ? 'tree' : 'grid',
         brim_width: overrides.brim ? Math.max(6, Number(mergedBase.brim_width ?? 0) || 6) : 0,
-        wall_loops: overrides.strongWalls ? Math.max(5, baseWallLoops + 1) : baseWallLoops,
+        wall_loops: vaseMode ? 1 : overrides.strongWalls ? Math.max(5, baseWallLoops + 1) : baseWallLoops,
+        ...(vaseMode ? { top_shell_layers: 0 } : {}),
+        spiral_mode: vaseMode,
+        ironing_type: overrides.ironing && !vaseMode ? 'top' : 'none',
         first_layer_speed: overrides.slowFirstLayer ? baseFirstSpeed : Math.max(60, baseFirstSpeed),
         initial_layer_infill_speed: overrides.slowFirstLayer ? baseFirstInfillSpeed : Math.max(60, baseFirstInfillSpeed),
         z_hop: overrides.zHop ? 0.4 : 0,
@@ -406,7 +585,11 @@ export async function sliceInBrowser(
         throw new Error(String(res.error));
     }
 
-    const gcode = res.gcode ?? gcodeChunks.join('');
+    const rawGcode = res.gcode ?? gcodeChunks.join('');
+    const gcode =
+        overrides.colorChangeLayers && overrides.colorChangeLayers.length > 0
+            ? injectColorChangePauses(rawGcode, overrides.colorChangeLayers)
+            : rawGcode;
     const stats = res.stats ?? {};
     const filamentMm = Number(stats.filament_mm ?? 0) || 0;
 

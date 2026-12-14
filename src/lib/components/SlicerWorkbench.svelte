@@ -10,6 +10,7 @@
         sliceInBrowser,
         cancelBrowserSlice,
         formatPrintTime,
+        injectColorChangePauses,
         INFILL_PATTERNS,
         type PrimeMode,
         type SupportStyle,
@@ -38,9 +39,10 @@
     // ── Enkle overstyringer (barna kan ikke skru opp hastigheten) ────────────
     let scalePercent = 100;
     let baseCutMm = 0;
+    let adaptiveLayerHeight = true;
     let layerHeightMm = 0.2;
     let infillPercent = 15;
-    let infillPattern = 'cubic';
+    let infillPattern = 'adaptivecubic';
     let primeMode: PrimeMode = 'line';
     let slowFirstLayer = true;
     let supports = false;
@@ -48,6 +50,9 @@
     let brim = false;
     let strongWalls = false;
     let zHop = false;
+    let ironing = false;
+    let vaseMode = false;
+    let colorChangeLayers: number[] = [];
 
     $: activeInfillPattern =
         INFILL_PATTERNS.find((p) => p.id === infillPattern) ?? INFILL_PATTERNS[0];
@@ -416,6 +421,7 @@
         rawStlBuffer = buf;
         scalePercent = 100;
         baseCutMm = 0;
+        colorChangeLayers = [];
         sliceResult = null;
         sliceDirty = false;
         sliceError = '';
@@ -447,6 +453,7 @@
         const cutDelta = prevLayer ? prevLayer.z : (visibleLayer - 1) * layerHeightMm;
         if (!Number.isFinite(cutDelta) || cutDelta <= 0) return;
         baseCutMm = Math.round((baseCutMm + cutDelta) * 100) / 100;
+        colorChangeLayers = [];
         rebuildPrepared(false);
         await runSlice();
     }
@@ -454,8 +461,23 @@
     async function resetBaseCut() {
         if (!rawStlBuffer || baseCutMm <= 0 || slicing) return;
         baseCutMm = 0;
+        colorChangeLayers = [];
         rebuildPrepared(false);
         await runSlice();
+    }
+
+    function toggleColorChangeAtLayer(layerNum: number) {
+        if (layerNum <= 1) return;
+        if (colorChangeLayers.includes(layerNum)) {
+            colorChangeLayers = colorChangeLayers.filter((n) => n !== layerNum);
+        } else {
+            colorChangeLayers = [...colorChangeLayers, layerNum].sort((a, b) => a - b);
+        }
+    }
+
+    function getFinalGcode(): string {
+        if (!sliceResult) return '';
+        return injectColorChangePauses(sliceResult.gcode, colorChangeLayers);
     }
 
     async function handleFileSelect(file: File | undefined | null) {
@@ -508,15 +530,19 @@
                 baseProfile,
                 {
                     layerHeightMm,
+                    adaptiveLayerHeight,
                     infillPercent,
                     infillPattern,
                     primeMode,
                     slowFirstLayer,
-                    supports,
+                    supports: vaseMode ? false : supports,
                     supportStyle,
                     brim,
                     strongWalls,
                     zHop,
+                    ironing: vaseMode ? false : ironing,
+                    vaseMode,
+                    colorChangeLayers: [...colorChangeLayers],
                 },
                 (done, total, phase) => {
                     slicePhase = phase;
@@ -525,6 +551,8 @@
                 activeTuning,
             );
             sliceResult = outcome;
+            const totalLayers = outcome.layers.length || outcome.layerCount;
+            colorChangeLayers = colorChangeLayers.filter((n) => n >= 2 && n <= totalLayers);
             sliceDirty = false;
             lastSlicedTuningKey = activeTuningKey;
             if (viewMode === 'first-layer') {
@@ -548,7 +576,7 @@
     function handleDownloadGcode() {
         if (!sliceResult) return;
         const base = (fileName || 'modell').replace(/\.stl$/i, '');
-        saveAs(new Blob([sliceResult.gcode], { type: 'text/plain;charset=utf-8' }), `${base}.gcode`);
+        saveAs(new Blob([getFinalGcode()], { type: 'text/plain;charset=utf-8' }), `${base}.gcode`);
     }
 
     async function handleStartPrint() {
@@ -561,7 +589,7 @@
             const form = new FormData();
             form.append('printer', selectedPrinter.printer);
             form.append('filename', gcodeName);
-            form.append('gcode', new Blob([sliceResult.gcode], { type: 'text/plain' }), gcodeName);
+            form.append('gcode', new Blob([getFinalGcode()], { type: 'text/plain' }), gcodeName);
             form.append('stl', new Blob([prepared.buffer], { type: 'model/stl' }), `${base}.stl`);
 
             const res = await fetch('/api/print-gcode', { method: 'POST', body: form });
@@ -839,6 +867,16 @@
                             >
                                 ✂ Start å print fra dette laget
                             </button>
+                            <button
+                                type="button"
+                                class="btn-color-layer"
+                                class:active={colorChangeLayers.includes(visibleLayer)}
+                                disabled={visibleLayer <= 1 || slicing}
+                                on:click={() => toggleColorChangeAtLayer(visibleLayer)}
+                                title="Legger inn Klipper-PAUSE før valgt lag — bytt plast på skjermen og trykk Fortsett."
+                            >
+                                🎨 Fargeskift på dette laget
+                            </button>
                             {#if baseCutMm > 0}
                                 <span class="cut-badge">Kuttet {baseCutMm.toFixed(1)} mm</span>
                                 <button
@@ -850,7 +888,22 @@
                                     Tilbakestill kutt
                                 </button>
                             {/if}
+                            {#each colorChangeLayers as ccLayer (ccLayer)}
+                                <button
+                                    type="button"
+                                    class="color-badge"
+                                    on:click={() => toggleColorChangeAtLayer(ccLayer)}
+                                    title="Fjern fargeskift på dette laget"
+                                >
+                                    🎨 Fargeskift lag {ccLayer} ✕
+                                </button>
+                            {/each}
                         </div>
+                        {#if colorChangeLayers.length > 0}
+                            <p class="color-change-hint">
+                                Legger inn Klipper-PAUSE før valgt lag — bytt plast på skjermen og trykk Fortsett.
+                            </p>
+                        {/if}
                         <div class="layer-meta">
                             <span class="layer-count">
                                 Lag <strong>{visibleLayer}</strong> av {sliceResult.layers.length}
@@ -914,41 +967,48 @@
 
                 <div class="field">
                     <span class="field-label">Kvalitet (laghøyde)</span>
-                    <div class="pill-group">
+                    <div class="pill-group two-col">
                         <button
                             type="button"
-                            class:active={layerHeightMm === 0.12}
+                            class:active={adaptiveLayerHeight}
                             on:click={() => {
-                                layerHeightMm = 0.12;
+                                adaptiveLayerHeight = true;
                                 markDirty();
                             }}
                         >
-                            Fin<br /><small>0,12 mm</small>
+                            Variabel (anbefalt)
                         </button>
                         <button
                             type="button"
-                            class:active={layerHeightMm === 0.2}
+                            class:active={!adaptiveLayerHeight}
                             on:click={() => {
-                                layerHeightMm = 0.2;
+                                adaptiveLayerHeight = false;
                                 markDirty();
                             }}
                         >
-                            Normal<br /><small>0,20 mm</small>
-                        </button>
-                        <button
-                            type="button"
-                            class:active={layerHeightMm === 0.28}
-                            on:click={() => {
-                                layerHeightMm = 0.28;
-                                markDirty();
-                            }}
-                        >
-                            Rask<br /><small>0,28 mm</small>
+                            Velg selv
                         </button>
                     </div>
+                    {#if adaptiveLayerHeight}
+                        <p class="hint">0,28 mm på rette vegger for fart, 0,20 mm på buer og detaljer</p>
+                    {:else}
+                        <select
+                            id="pm-layer-height"
+                            value={String(layerHeightMm)}
+                            on:change={(e) => {
+                                layerHeightMm = Number(e.currentTarget.value) || 0.2;
+                                markDirty();
+                            }}
+                            aria-label="Laghøyde"
+                        >
+                            <option value="0.12">Fin (0,12 mm)</option>
+                            <option value="0.2">Normal (0,20 mm)</option>
+                            <option value="0.28">Rask (0,28 mm)</option>
+                        </select>
+                    {/if}
                 </div>
 
-                <div class="field">
+                <div class="field" class:field-disabled={vaseMode}>
                     <div class="label-row">
                         <label for="pm-infill">Fyllgrad</label>
                         <div class="number-input-wrap">
@@ -958,7 +1018,8 @@
                                 min="0"
                                 max="100"
                                 step="1"
-                                value={infillPercent}
+                                disabled={vaseMode}
+                                value={vaseMode ? 0 : infillPercent}
                                 on:input={handleInfillNumberInput}
                                 on:blur={handleInfillNumberInput}
                                 aria-label="Fyllgrad i prosent"
@@ -972,15 +1033,17 @@
                         min="0"
                         max="100"
                         step="5"
+                        disabled={vaseMode}
                         bind:value={infillPercent}
                         on:input={markDirty}
                     />
                 </div>
 
-                <div class="field">
+                <div class="field" class:field-disabled={vaseMode}>
                     <label for="pm-infill-pattern">Fyllmønster</label>
                     <select
                         id="pm-infill-pattern"
+                        disabled={vaseMode}
                         bind:value={infillPattern}
                         on:change={markDirty}
                     >
@@ -1040,9 +1103,27 @@
                         <input type="checkbox" bind:checked={zHop} on:change={markDirty} />
                         <span><strong>Løft dyse (Z-hop)</strong></span>
                     </label>
+                    <label class="toggle-row" title="Glatter ut flate topper med varm dyse for ekstra pen finish (flott på skilt)">
+                        <input type="checkbox" disabled={vaseMode} bind:checked={ironing} on:change={markDirty} />
+                        <span><strong>Stryking av toppflate</strong></span>
+                    </label>
+                    <label class="toggle-row" title="Kontinuerlig spiral med én tynn yttervegg, uten fyll og topp (for kopper og vaser)">
+                        <input
+                            type="checkbox"
+                            bind:checked={vaseMode}
+                            on:change={() => {
+                                if (vaseMode) {
+                                    supports = false;
+                                    ironing = false;
+                                }
+                                markDirty();
+                            }}
+                        />
+                        <span><strong>Vasemodus</strong></span>
+                    </label>
                 </div>
 
-                {#if supports}
+                {#if supports && !vaseMode}
                     <div class="field">
                         <span class="field-label">Støttetype</span>
                         <div class="pill-group two-col">
@@ -1518,6 +1599,50 @@
         font-size: 11.5px;
         font-weight: 600;
         cursor: pointer;
+    }
+    .btn-color-layer {
+        padding: 4px 10px;
+        border: 1px solid #9333ea;
+        background: #faf5ff;
+        color: #7e22ce;
+        border-radius: 7px;
+        font-size: 12px;
+        font-weight: 700;
+        font-family: inherit;
+        cursor: pointer;
+    }
+    .btn-color-layer:hover:not(:disabled) {
+        background: #f3e8ff;
+    }
+    .btn-color-layer.active {
+        background: #7e22ce;
+        color: #ffffff;
+    }
+    .btn-color-layer:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+    }
+    .color-badge {
+        border: 1px solid #d8b4fe;
+        background: #f3e8ff;
+        color: #6b21a8;
+        font-size: 11.5px;
+        font-weight: 700;
+        font-family: inherit;
+        padding: 3px 8px;
+        border-radius: 999px;
+        cursor: pointer;
+    }
+    .color-badge:hover {
+        background: #e9d5ff;
+    }
+    .color-change-hint {
+        margin: 0;
+        font-size: 11px;
+        color: #475569;
+    }
+    .field-disabled {
+        opacity: 0.5;
     }
     .dot.wall-out { background: #ff3b6b; }
     .dot.wall-in { background: #00d4ff; }

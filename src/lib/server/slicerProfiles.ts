@@ -127,7 +127,7 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
         const layerHeightMm = parseNum(ini.layer_height, 0.2);
         const firstLayerHeight = parseNum(ini.first_layer_height, 0.28);
         const infillPercent = meta.defaultInfill ?? Math.round(parseNum(ini.fill_density, 10));
-        const infillPattern = 'cubic';
+        const infillPattern = 'adaptivecubic';
         const brimWidth = parseNum(ini.brim_width, 0);
         const supports = parseNum(ini.support_material, 0) > 0;
         const nozzleDiameter = parseNum(ini.nozzle_diameter, 0.4);
@@ -182,6 +182,10 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
                 flow_ratio: 1.03,
                 nozzle_diameter: nozzleDiameter,
                 filament_diameter: filamentDiameter,
+                nozzle_temp: nozzleTemp,
+                first_layer_nozzle_temp: firstLayerNozzleTemp,
+                bed_temp: bedTemp,
+                first_layer_bed_temp: firstLayerBedTemp,
                 nozzle_temperature: nozzleTemp,
                 nozzle_temperature_initial_layer: firstLayerNozzleTemp,
                 bed_temperature: bedTemp,
