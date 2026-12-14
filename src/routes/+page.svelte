@@ -47,6 +47,13 @@
             </div>
             <div class="header-links-center">3D-printere &amp; Slicer</div>
             <div class="header-links-right">
+                <a
+                    href="/dashboard"
+                    class="dashboard-link"
+                    title="Åpne storskjerm-visning for projektor"
+                >
+                    📺 Dashboard
+                </a>
                 <button
                     type="button"
                     class="lock-button"
@@ -136,6 +143,25 @@
         display: flex;
         justify-content: flex-end;
         align-items: center;
+        gap: 8px;
+    }
+
+    .dashboard-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 5px 10px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.14);
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: 600;
+        text-decoration: none;
+        white-space: nowrap;
+    }
+
+    .dashboard-link:hover {
+        background: rgba(255, 255, 255, 0.24);
     }
 
     .lock-button {
