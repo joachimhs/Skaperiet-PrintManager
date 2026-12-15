@@ -17,8 +17,15 @@
 
     $: cleanFirst = sanitizeFilenameSegment(firstName);
     $: cleanProject = sanitizeFilenameSegment(projectName);
-    $: previewBase =
-        cleanFirst && cleanProject ? buildStudentFilenameBase(firstName, projectName) : '';
+    $: cleanOriginal = sanitizeFilenameSegment(originalFilename.replace(/\.stl$/i, ''));
+    $: previewBase = (() => {
+        if (!cleanFirst || !cleanProject) return '';
+        const prefix = buildStudentFilenameBase(firstName, projectName);
+        if (!cleanOriginal || cleanOriginal.toLowerCase() === cleanProject.toLowerCase()) {
+            return prefix;
+        }
+        return `${prefix}_${cleanOriginal}`.slice(0, 80).replace(/[_-]+$/g, '');
+    })();
     $: canConfirm = cleanFirst.length > 0 && cleanProject.length > 0;
 
     onMount(async () => {
@@ -41,7 +48,7 @@
         dispatch('confirm', {
             firstName: firstName.trim(),
             projectName: projectName.trim(),
-            baseName: buildStudentFilenameBase(firstName, projectName),
+            baseName: previewBase,
         });
     }
 

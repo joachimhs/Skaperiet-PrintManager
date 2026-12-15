@@ -298,8 +298,8 @@ export function computeAdaptiveLayerHeights(
 
     const binSize = Math.max(0.5, height / 400);
     const numBins = Math.max(2, Math.ceil(height / binSize));
-    const raw = new Float32Array(numBins);
-    raw.fill(maxH);
+    const totalArea = new Float64Array(numBins);
+    const weightedSlope = new Float64Array(numBins);
 
     for (let i = 0; i < count; i++) {
         const base = 84 + i * 50;
@@ -320,28 +320,44 @@ export function computeAdaptiveLayerHeights(
         const nz = ux * vy - uy * vx;
         const len = Math.hypot(nx, ny, nz);
         if (len < 1e-7) continue;
-        const absNz = Math.abs(nz) / len;
-        if (absNz < 0.08) continue;
 
+        const triArea = 0.5 * len;
+        const unitNz = nz / len;
+        const absNz = Math.abs(unitNz);
         const zLo = Math.min(az, bz, cz) - minZ;
         const zHi = Math.max(az, bz, cz) - minZ;
 
-        if (absNz > 0.985) {
-            if (zHi < 0.3) continue;
-            const b0 = Math.max(0, Math.floor((zLo - 0.6) / binSize));
-            const b1 = Math.min(numBins - 1, Math.floor((zHi + 0.6) / binSize));
-            for (let b = b0; b <= b1; b++) {
-                if (minH < raw[b]) raw[b] = minH;
-            }
-            continue;
-        }
+        // Ignorer helt flate bunn-/toppflater (de har ingen trappetrinn-effekt)
+        if (absNz > 0.985) continue;
 
-        const t = Math.min(1, Math.max(0, (absNz - 0.1) / (0.7 - 0.1)));
-        const target = maxH - t * (maxH - minH);
+        // Vekt oppovervendte skråflater/kupler sterkest; nedovervendte overheng teller svakt
+        const slopeStrength = unitNz > 0 ? absNz : absNz * 0.45;
         const b0 = Math.max(0, Math.floor(zLo / binSize));
         const b1 = Math.min(numBins - 1, Math.floor(zHi / binSize));
+        const span = Math.max(1, b1 - b0 + 1);
+        const areaPerBin = triArea / span;
+
         for (let b = b0; b <= b1; b++) {
-            if (target < raw[b]) raw[b] = target;
+            totalArea[b] += areaPerBin;
+            weightedSlope[b] += areaPerBin * slopeStrength;
+        }
+    }
+
+    const raw = new Float32Array(numBins);
+    raw.fill(maxH);
+    for (let b = 0; b < numBins; b++) {
+        if (totalArea[b] <= 1e-6) continue;
+        // Arealvektet gjennomsnittlig helning på denne Z-høyden:
+        // én liten arm/detalj på siden drar ikke hele kroppen ned i 0,12 mm,
+        // mens toppen av en kule/kuppel (der det meste av overflaten er slak) går ned til minH.
+        const avgSlope = weightedSlope[b] / totalArea[b];
+        if (avgSlope <= 0.35) {
+            raw[b] = maxH;
+        } else {
+            const t = Math.min(1, Math.max(0, (avgSlope - 0.35) / (0.85 - 0.35)));
+            // Kvadratisk kurve: holder seg rundt 0,22–0,26 mm på vanlige kurver og går først
+            // helt ned til 0,12 mm på de slakeste toppene.
+            raw[b] = maxH - t * t * (maxH - minH);
         }
     }
 
@@ -652,7 +668,7 @@ export async function sliceInBrowser(
         nozzle_diameter: 0.4,
         filament_diameter: 1.75,
         wall_generator: 'arachne',
-        slow_down_layer_time: 14,
+        slow_down_layer_time: 10,
         ...mergedBase,
         nozzle_temp: nozzleTemp,
         first_layer_nozzle_temp: firstNozzleTemp,
@@ -778,7 +794,7 @@ export async function sliceInBrowser(
         bridgeSpeedMmS: 45,
         topSurfaceSpeedMmS: Number(params.top_surface_speed ?? 90) || 90,
         fanSpeedPercent: Number(params.fan_speed ?? 60) || 60,
-        slowDownLayerTimeSec: Number(params.slow_down_layer_time ?? 14) || 14,
+        slowDownLayerTimeSec: Number(params.slow_down_layer_time ?? 10) || 10,
         vaseMode,
     });
     const gcode =

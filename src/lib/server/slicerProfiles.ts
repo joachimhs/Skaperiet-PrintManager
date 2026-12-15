@@ -181,7 +181,7 @@ export function loadSlicerProfiles(): SlicerProfileDTO[] {
                 sparse_infill_pattern: infillPattern,
                 infill_wall_overlap: 25,
                 flow_ratio: 1.03,
-                slow_down_layer_time: 14,
+                slow_down_layer_time: 10,
                 nozzle_diameter: nozzleDiameter,
                 filament_diameter: filamentDiameter,
                 nozzle_temp: nozzleTemp,
