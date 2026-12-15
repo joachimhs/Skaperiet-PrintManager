@@ -2,7 +2,6 @@
     import { createEventDispatcher, onMount, tick } from 'svelte';
     import { buildStudentFilenameBase, sanitizeFilenameSegment } from '$lib/sanitizeFilename';
 
-    export let initialProjectName: string = '';
     export let originalFilename: string = '';
 
     const dispatch = createEventDispatcher<{
@@ -11,13 +10,16 @@
     }>();
 
     let firstName = '';
-    let projectName = initialProjectName;
+    let projectName = '';
     let firstNameInput: HTMLInputElement | null = null;
+    let projectNameInput: HTMLInputElement | null = null;
     let validationError = '';
 
     $: cleanFirst = sanitizeFilenameSegment(firstName);
-    $: previewBase = cleanFirst ? buildStudentFilenameBase(firstName, projectName) : '';
-    $: canConfirm = cleanFirst.length > 0;
+    $: cleanProject = sanitizeFilenameSegment(projectName);
+    $: previewBase =
+        cleanFirst && cleanProject ? buildStudentFilenameBase(firstName, projectName) : '';
+    $: canConfirm = cleanFirst.length > 0 && cleanProject.length > 0;
 
     onMount(async () => {
         await tick();
@@ -28,6 +30,11 @@
         if (!cleanFirst) {
             validationError = 'Skriv inn fornavnet ditt (minst én bokstav eller ett tall).';
             firstNameInput?.focus();
+            return;
+        }
+        if (!cleanProject) {
+            validationError = 'Skriv inn et prosjektnavn (minst én bokstav eller ett tall).';
+            projectNameInput?.focus();
             return;
         }
         validationError = '';
@@ -69,7 +76,7 @@
         </div>
 
         <p class="modal-sub">
-            Skriv inn fornavnet ditt og eventuelt et prosjektnavn, så blir det en del av filnavnet på skriveren.
+            Skriv inn fornavnet ditt og et prosjektnavn, så blir det en del av filnavnet på skriveren.
             {#if originalFilename}
                 <span class="orig-file">Valgt fil: <strong>{originalFilename}</strong></span>
             {/if}
@@ -83,7 +90,7 @@
                     bind:this={firstNameInput}
                     type="text"
                     bind:value={firstName}
-                    placeholder="F.eks. Madelene"
+                    placeholder="F.eks. Joachim"
                     maxlength="40"
                     autocomplete="off"
                     on:input={() => (validationError = '')}
@@ -91,14 +98,16 @@
             </div>
 
             <div class="field">
-                <label for="pm-student-project">Prosjektnavn <span class="opt">(valgfritt)</span></label>
+                <label for="pm-student-project">Prosjektnavn <span class="req">*</span></label>
                 <input
                     id="pm-student-project"
+                    bind:this={projectNameInput}
                     type="text"
                     bind:value={projectName}
                     placeholder="F.eks. Nøkkelring eller Drage"
                     maxlength="50"
                     autocomplete="off"
+                    on:input={() => (validationError = '')}
                 />
             </div>
 
@@ -113,7 +122,7 @@
                     <span class="preview-sep">/</span>
                     <code>{previewBase}.gcode</code>
                 {:else}
-                    <span class="preview-placeholder">Skriv inn fornavn for å se filnavn …</span>
+                    <span class="preview-placeholder">Skriv inn fornavn og prosjektnavn for å se filnavn …</span>
                 {/if}
             </div>
 
@@ -202,10 +211,6 @@
     }
     .req {
         color: #dc2626;
-    }
-    .opt {
-        font-weight: 400;
-        color: #64748b;
     }
     .field input {
         width: 100%;

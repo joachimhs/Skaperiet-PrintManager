@@ -6,7 +6,9 @@
     import { createRenderer } from '$lib/webgl';
     import { printers, uploadedFiles, fetchUploadedFiles } from '$lib/stores/printerStore';
     import PreviousStlPicker from '$lib/components/PreviousStlPicker.svelte';
+    import RecentUploadedFiles from '$lib/components/RecentUploadedFiles.svelte';
     import StudentFilenameModal from '$lib/components/StudentFilenameModal.svelte';
+    import PrintChecklistModal from '$lib/components/PrintChecklistModal.svelte';
     import {
         prepareStlBuffer,
         sliceInBrowser,
@@ -94,6 +96,7 @@
 
     let sending = false;
     let sendFeedback: { ok: boolean; text: string } | null = null;
+    let showPrintChecklist = false;
 
     $: availablePrinters = [...$printers]
         .filter((p) => p.state?.text === 'Operational')
@@ -614,8 +617,15 @@
         saveAs(new Blob([getFinalGcode()], { type: 'text/plain;charset=utf-8' }), `${base}.gcode`);
     }
 
+    function requestStartPrint() {
+        if (!sliceResult || !prepared || !selectedPrinter || sending) return;
+        sendFeedback = null;
+        showPrintChecklist = true;
+    }
+
     async function handleStartPrint() {
         if (!sliceResult || !prepared || !selectedPrinter || sending) return;
+        showPrintChecklist = false;
         sending = true;
         sendFeedback = null;
         try {
@@ -671,11 +681,36 @@
         loadProfilesAndTuning();
     }
 
+    let recentPollTimer: ReturnType<typeof setInterval> | null = null;
+
+    async function refreshUploadedFilesList() {
+        loadingPrevious = true;
+        try {
+            await fetchUploadedFiles();
+        } finally {
+            loadingPrevious = false;
+        }
+    }
+
     onMount(async () => {
-        await loadProfilesAndTuning();
+        await Promise.all([loadProfilesAndTuning(), refreshUploadedFilesList()]);
+
+        // Direkte lenke fra Akse (?stl=Filnavn.stl) laster modellen rett inn i sliceren
+        const requestedStl = new URLSearchParams(window.location.search).get('stl');
+        if (requestedStl && requestedStl.trim()) {
+            await selectPreviousFile(requestedStl.trim());
+        }
+
+        // Hold «Nylig innsendte filer» fersk mens eleven er på startskjermen
+        recentPollTimer = setInterval(() => {
+            if (!rawStlBuffer) {
+                fetchUploadedFiles();
+            }
+        }, 15000);
     });
 
     onDestroy(() => {
+        if (recentPollTimer) clearInterval(recentPollTimer);
         if (slicing) cancelBrowserSlice();
         if (rafId !== null) cancelAnimationFrame(rafId);
         resizeObs?.disconnect();
@@ -730,6 +765,14 @@
                     placeholder="Søk i tidligere filer …"
                     on:select={(e) => selectPreviousFile(e.detail.name)}
                     on:close={() => (showPreviousPicker = false)}
+                />
+            {:else}
+                <RecentUploadedFiles
+                    files={$uploadedFiles}
+                    loading={loadingPrevious}
+                    on:select={(e) => selectPreviousFile(e.detail.name)}
+                    on:refresh={refreshUploadedFilesList}
+                    on:showAll={openPreviousPicker}
                 />
             {/if}
         </div>
@@ -1244,7 +1287,7 @@
                         type="button"
                         class="btn-print"
                         disabled={!canStartPrint}
-                        on:click={handleStartPrint}
+                        on:click={requestStartPrint}
                     >
                         {#if sending}
                             Sender til skriver …
@@ -1273,9 +1316,17 @@
 {#if pendingUpload}
     <StudentFilenameModal
         originalFilename={pendingUpload.originalName}
-        initialProjectName={pendingUpload.initialProjectName}
         on:confirm={handleConfirmPendingUpload}
         on:cancel={handleCancelPendingUpload}
+    />
+{/if}
+
+{#if showPrintChecklist && selectedPrinter}
+    <PrintChecklistModal
+        printerLabel={`#${selectedPrinter.number} (${selectedPrinter.printer})`}
+        filename={fileName}
+        on:confirm={handleStartPrint}
+        on:cancel={() => (showPrintChecklist = false)}
     />
 {/if}
 
