@@ -3,11 +3,16 @@ import fs from 'fs';
 import path from 'path';
 import type { RequestHandler } from './$types';
 
+function resolveUploadsDir(): string {
+    if (fs.existsSync('/app/uploads')) return '/app/uploads';
+    return path.resolve(process.cwd(), 'uploads');
+}
+
 export const GET: RequestHandler = async ({ params }) => {
     const { filename } = params;
 
     // Define the directory where the STL files are stored
-    const uploadsDir = '/app/uploads';
+    const uploadsDir = resolveUploadsDir();
 
     // Construct the full file path
     const filePath = path.join(uploadsDir, filename);

@@ -271,7 +271,7 @@ export function computeAdaptiveLayerHeights(
     stlBuffer: ArrayBuffer,
     opts?: { minHeightMm?: number; maxHeightMm?: number; stepMm?: number },
 ): number[] {
-    const minH = opts?.minHeightMm ?? 0.2;
+    const minH = opts?.minHeightMm ?? 0.12;
     const maxH = opts?.maxHeightMm ?? 0.28;
     const step = opts?.stepMm ?? 0.02;
     if (stlBuffer.byteLength < 84 || minH >= maxH) return [];
@@ -335,7 +335,7 @@ export function computeAdaptiveLayerHeights(
             continue;
         }
 
-        const t = Math.min(1, Math.max(0, (absNz - 0.08) / (0.45 - 0.08)));
+        const t = Math.min(1, Math.max(0, (absNz - 0.1) / (0.7 - 0.1)));
         const target = maxH - t * (maxH - minH);
         const b0 = Math.max(0, Math.floor(zLo / binSize));
         const b1 = Math.min(numBins - 1, Math.floor(zHi / binSize));
@@ -626,7 +626,7 @@ export async function sliceInBrowser(
     const useSkirt = overrides.primeMode === 'skirt';
     const vaseMode = Boolean(overrides.vaseMode);
     const adaptiveBands = overrides.adaptiveLayerHeight
-        ? computeAdaptiveLayerHeights(stlBuffer, { minHeightMm: 0.2, maxHeightMm: 0.28 })
+        ? computeAdaptiveLayerHeights(stlBuffer, { minHeightMm: 0.12, maxHeightMm: 0.28 })
         : [];
 
     const nozzleTemp = Number(mergedBase.nozzle_temp ?? mergedBase.nozzle_temperature ?? 215);
@@ -643,6 +643,8 @@ export async function sliceInBrowser(
         line_width: 0.45,
         nozzle_diameter: 0.4,
         filament_diameter: 1.75,
+        wall_generator: 'arachne',
+        slow_down_layer_time: 14,
         ...mergedBase,
         nozzle_temp: nozzleTemp,
         first_layer_nozzle_temp: firstNozzleTemp,

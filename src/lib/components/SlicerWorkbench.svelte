@@ -5,6 +5,8 @@
     import { saveAs } from 'file-saver';
     import { createRenderer } from '$lib/webgl';
     import { printers, uploadedFiles, fetchUploadedFiles } from '$lib/stores/printerStore';
+    import PreviousStlPicker from '$lib/components/PreviousStlPicker.svelte';
+    import StudentFilenameModal from '$lib/components/StudentFilenameModal.svelte';
     import {
         prepareStlBuffer,
         sliceInBrowser,
@@ -62,7 +64,13 @@
     let fileInput: HTMLInputElement;
     let dragActive = false;
     let showPreviousPicker = false;
+    let loadingPrevious = false;
     let previousFilter = '';
+    let pendingUpload: {
+        originalName: string;
+        initialProjectName: string;
+        buffer: ArrayBuffer;
+    } | null = null;
 
     let fileName = '';
     let rawStlBuffer: ArrayBuffer | null = null;
@@ -97,9 +105,6 @@
             !sending &&
             selectedPrinter &&
             selectedPrinter.state?.text === 'Operational',
-    );
-    $: filteredUploaded = $uploadedFiles.filter((f) =>
-        f.name.toLowerCase().includes(previousFilter.toLowerCase()),
     );
 
     // ── Three.js 3D-visning (både STL-modell og slicede lag) ─────────────────
@@ -488,10 +493,31 @@
         if (!file) return;
         if (!file.name.toLowerCase().endsWith('.stl')) {
             sliceError = 'Kun .stl-filer støttes.';
+            if (fileInput) fileInput.value = '';
             return;
         }
+        sliceError = '';
         const buf = await file.arrayBuffer();
-        await loadStlArrayBuffer(file.name, buf);
+        if (fileInput) fileInput.value = '';
+        pendingUpload = {
+            originalName: file.name,
+            initialProjectName: file.name.replace(/\.stl$/i, ''),
+            buffer: buf,
+        };
+    }
+
+    async function handleConfirmPendingUpload(
+        e: CustomEvent<{ firstName: string; projectName: string; baseName: string }>,
+    ) {
+        if (!pendingUpload) return;
+        const { buffer } = pendingUpload;
+        const finalName = `${e.detail.baseName}.stl`;
+        pendingUpload = null;
+        await loadStlArrayBuffer(finalName, buffer);
+    }
+
+    function handleCancelPendingUpload() {
+        pendingUpload = null;
     }
 
     function handleDrop(e: DragEvent) {
@@ -504,7 +530,12 @@
     async function openPreviousPicker() {
         showPreviousPicker = !showPreviousPicker;
         if (showPreviousPicker) {
-            await fetchUploadedFiles();
+            loadingPrevious = true;
+            try {
+                await fetchUploadedFiles();
+            } finally {
+                loadingPrevious = false;
+            }
         }
     }
 
@@ -691,27 +722,15 @@
             {/if}
 
             {#if showPreviousPicker}
-                <div class="previous-picker">
-                    <input
-                        type="text"
-                        bind:value={previousFilter}
-                        placeholder="Søk i tidligere filer …"
-                        class="search-input"
-                    />
-                    <div class="previous-list">
-                        {#each filteredUploaded as f (f.name)}
-                            <button
-                                type="button"
-                                class="prev-item"
-                                on:click={() => selectPreviousFile(f.name)}
-                            >
-                                {f.name}
-                            </button>
-                        {:else}
-                            <div class="prev-empty">Ingen filer funnet.</div>
-                        {/each}
-                    </div>
-                </div>
+                <PreviousStlPicker
+                    files={$uploadedFiles}
+                    bind:filter={previousFilter}
+                    loading={loadingPrevious}
+                    variant="card"
+                    placeholder="Søk i tidligere filer …"
+                    on:select={(e) => selectPreviousFile(e.detail.name)}
+                    on:close={() => (showPreviousPicker = false)}
+                />
             {/if}
         </div>
     {:else}
@@ -772,27 +791,15 @@
                 </div>
 
                 {#if showPreviousPicker}
-                    <div class="previous-drawer">
-                        <input
-                            type="text"
-                            bind:value={previousFilter}
-                            placeholder="Søk i tidligere STL-filer …"
-                            class="search-input"
-                        />
-                        <div class="previous-list">
-                            {#each filteredUploaded as f (f.name)}
-                                <button
-                                    type="button"
-                                    class="prev-item"
-                                    on:click={() => selectPreviousFile(f.name)}
-                                >
-                                    {f.name}
-                                </button>
-                            {:else}
-                                <div class="prev-empty">Ingen filer funnet.</div>
-                            {/each}
-                        </div>
-                    </div>
+                    <PreviousStlPicker
+                        files={$uploadedFiles}
+                        bind:filter={previousFilter}
+                        loading={loadingPrevious}
+                        variant="drawer"
+                        placeholder="Søk i tidligere STL-filer …"
+                        on:select={(e) => selectPreviousFile(e.detail.name)}
+                        on:close={() => (showPreviousPicker = false)}
+                    />
                 {/if}
 
                 <div
@@ -1006,7 +1013,7 @@
                         </button>
                     </div>
                     {#if adaptiveLayerHeight}
-                        <p class="hint">0,28 mm på rette vegger for fart, 0,20 mm på buer og detaljer</p>
+                        <p class="hint">0,28 mm på rette vegger for fart, ned til 0,12 mm på buer og kuler</p>
                     {:else}
                         <select
                             id="pm-layer-height"
@@ -1263,6 +1270,15 @@
     {/if}
 </section>
 
+{#if pendingUpload}
+    <StudentFilenameModal
+        originalFilename={pendingUpload.originalName}
+        initialProjectName={pendingUpload.initialProjectName}
+        on:confirm={handleConfirmPendingUpload}
+        on:cancel={handleCancelPendingUpload}
+    />
+{/if}
+
 <style>
     .sr-only {
         position: absolute;
@@ -1314,56 +1330,6 @@
         justify-content: center;
         gap: 10px;
         margin-top: 6px;
-    }
-    .previous-picker {
-        width: min(460px, 100%);
-        margin-top: 12px;
-        border: 1px solid #cbd5e1;
-        border-radius: 10px;
-        padding: 10px;
-        background: #f8fafc;
-        text-align: left;
-    }
-    .previous-drawer {
-        padding: 10px 12px;
-        background: #f8fafc;
-        border-bottom: 1px solid #e2e8f0;
-    }
-    .search-input {
-        width: 100%;
-        box-sizing: border-box;
-        padding: 7px 10px;
-        border: 1px solid #cbd5e1;
-        border-radius: 8px;
-        font-size: 13px;
-        margin-bottom: 8px;
-    }
-    .previous-list {
-        max-height: 180px;
-        overflow-y: auto;
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-    }
-    .prev-item {
-        text-align: left;
-        padding: 7px 10px;
-        border: 1px solid transparent;
-        border-radius: 6px;
-        background: #ffffff;
-        color: #0f172a;
-        font-size: 13px;
-        cursor: pointer;
-    }
-    .prev-item:hover {
-        border-color: #207770;
-        background: #f0fdfa;
-    }
-    .prev-empty {
-        padding: 10px;
-        font-size: 13px;
-        color: #64748b;
-        text-align: center;
     }
 
     .workspace-grid {

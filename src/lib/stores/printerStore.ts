@@ -1,7 +1,7 @@
 import {type Writable, writable} from 'svelte/store';
 import {get} from 'svelte/store';
 import type {Printer} from "$lib/types/Printer";
-import UploadedFile from "$lib/components/UploadedFile.svelte";
+import type {UploadedFile} from "$lib/types/UploadedFile";
 import type {PrinterProfile} from "$lib/types/PrinterProfile";
 
 export const printers: Writable<Printer[]> = writable<Printer[]>([]);
