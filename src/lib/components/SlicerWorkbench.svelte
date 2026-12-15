@@ -1270,7 +1270,7 @@
                                 {/if}
                                 {#each availablePrinters as p (p.printer)}
                                     <option value={p.printer}>
-                                        #{p.number} — {p.printer} ({p.printerType})
+                                        #{p.number} — {p.printer}
                                     </option>
                                 {/each}
                             </select>
