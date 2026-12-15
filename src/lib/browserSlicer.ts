@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
 import type { SlicerTuning } from '$lib/slicerTuning';
+import { applyTopDomeClosure } from '$lib/topDomeClosure';
 
 export interface SlicerProfile {
     id: string;
@@ -617,6 +618,8 @@ export async function sliceInBrowser(
         ...(printerTuning ?? {}),
     };
     const baseWallLoops = Math.max(1, Number(mergedBase.wall_loops ?? 4));
+    const baseTopShellLayers = Math.max(1, Number(mergedBase.top_shell_layers ?? 7));
+    const baseBottomShellLayers = Math.max(1, Number(mergedBase.bottom_shell_layers ?? 4));
     const baseFirstSpeed = Math.max(10, Number(mergedBase.first_layer_speed ?? 25));
     const baseFirstInfillSpeed = Math.max(10, Number(mergedBase.initial_layer_infill_speed ?? 30));
     const baseStartGcode =
@@ -628,6 +631,11 @@ export async function sliceInBrowser(
     const adaptiveBands = overrides.adaptiveLayerHeight
         ? computeAdaptiveLayerHeights(stlBuffer, { minHeightMm: 0.12, maxHeightMm: 0.28 })
         : [];
+    // Sørg for minst ~1,2 mm solid topptykkelse selv når adaptiv laghøyde går ned til 0,12 mm
+    const effectiveMinLayerHeight = overrides.adaptiveLayerHeight ? 0.12 : Math.max(0.08, overrides.layerHeightMm);
+    const effectiveTopShellLayers = vaseMode
+        ? 0
+        : Math.max(baseTopShellLayers, Math.ceil(1.2 / effectiveMinLayerHeight));
 
     const nozzleTemp = Number(mergedBase.nozzle_temp ?? mergedBase.nozzle_temperature ?? 215);
     const firstNozzleTemp = Number(
@@ -668,7 +676,8 @@ export async function sliceInBrowser(
         support_style: overrides.supportStyle === 'tree' ? 'tree' : 'grid',
         brim_width: overrides.brim ? Math.max(6, Number(mergedBase.brim_width ?? 0) || 6) : 0,
         wall_loops: vaseMode ? 1 : overrides.strongWalls ? Math.max(5, baseWallLoops + 1) : baseWallLoops,
-        ...(vaseMode ? { top_shell_layers: 0 } : {}),
+        top_shell_layers: effectiveTopShellLayers,
+        gcode_role_tags: true,
         spiral_mode: vaseMode,
         ironing_type: overrides.ironing && !vaseMode ? 'top' : 'none',
         first_layer_speed: overrides.slowFirstLayer ? baseFirstSpeed : Math.max(60, baseFirstSpeed),
@@ -758,20 +767,34 @@ export async function sliceInBrowser(
     }
 
     const rawGcode = res.gcode ?? gcodeChunks.join('');
+    const closed = applyTopDomeClosure(rawGcode, layers, {
+        lineWidthMm: Number(params.line_width ?? 0.45) || 0.45,
+        flowRatio: Number(params.flow_ratio ?? 1.0) || 1.0,
+        filamentDiameterMm: Number(params.filament_diameter ?? 1.75) || 1.75,
+        bottomShellLayers: baseBottomShellLayers,
+        retractLengthMm: Number(params.retract_length ?? 0.8) || 0.8,
+        retractSpeedMmS: Number(params.retract_speed ?? 40) || 40,
+        travelSpeedMmS: Number(params.travel_speed ?? 250) || 250,
+        bridgeSpeedMmS: 45,
+        topSurfaceSpeedMmS: Number(params.top_surface_speed ?? 90) || 90,
+        fanSpeedPercent: Number(params.fan_speed ?? 60) || 60,
+        slowDownLayerTimeSec: Number(params.slow_down_layer_time ?? 14) || 14,
+        vaseMode,
+    });
     const gcode =
         overrides.colorChangeLayers && overrides.colorChangeLayers.length > 0
-            ? injectColorChangePauses(rawGcode, overrides.colorChangeLayers)
-            : rawGcode;
+            ? injectColorChangePauses(closed.gcode, overrides.colorChangeLayers)
+            : closed.gcode;
     const stats = res.stats ?? {};
     const filamentMm = Number(stats.filament_mm ?? 0) || 0;
 
     return {
         gcode,
-        layerCount: Number(stats.layers ?? layers.length) || 0,
+        layerCount: Number(stats.layers ?? closed.layers.length) || 0,
         estimatedTimeSec: Number(stats.time_estimate ?? 0) || 0,
         filamentMm,
         filamentGrams: estimateFilamentGrams(filamentMm),
         warnings: Array.isArray(res.warnings) ? res.warnings : [],
-        layers,
+        layers: closed.layers,
     };
 }
