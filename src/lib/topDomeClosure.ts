@@ -700,12 +700,18 @@ export function applyTopDomeClosure<T extends LayerLike>(
             const fullVerticalClosure =
                 needsVerticalShell && (exposure.uncoveredAreaFraction >= 0.45 || reg.netArea <= 180);
 
+            // Unngå å fylle hele tverrsnittet på en stor figur bare fordi et lite sidehull/øye
+            // gir noen få mm lokalt solid fyll midt inne i en ellers vertikal kropp.
+            const isDomeOrRoofCandidate =
+                exposure.uncoveredAreaFraction >= 0.35 ||
+                (reg.netArea <= 220 && needsVerticalShell);
+            const isFullRoofBridge = isFirstSolidOverSparse && !hasSparse;
+
             if (
-                hasMixedSparse ||
-                isFragmented ||
-                isFirstSolidOverSparse ||
+                isFullRoofBridge ||
                 incompleteDomeContinuation ||
-                fullVerticalClosure
+                fullVerticalClosure ||
+                (isDomeOrRoofCandidate && (hasMixedSparse || isFragmented || isFirstSolidOverSparse))
             ) {
                 toReplace.push(reg);
                 if (
