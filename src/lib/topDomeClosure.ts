@@ -22,6 +22,8 @@ export interface TopDomeClosureOptions {
     topSurfaceSpeedMmS: number;
     fanSpeedPercent: number;
     slowDownLayerTimeSec: number;
+    /** Minste ønskede vertikale skalltykkelse (mm) under buede/skrå topper (tilsvarer PrusaSlicer ensure_vertical_shell_thickness). */
+    minVerticalShellMm?: number;
     vaseMode?: boolean;
 }
 
@@ -31,6 +33,8 @@ interface InteriorRegion {
     outer: Pt2[];
     holes: Pt2[][];
     area: number;
+    /** Areal minus eventuelle indre hull (mm²). */
+    netArea: number;
     centroid: Pt2;
     minX: number;
     maxX: number;
@@ -41,11 +45,20 @@ interface InteriorRegion {
 interface PolyInfo {
     pts: Pt2[];
     area: number;
+    signedArea: number;
+    sign: 1 | -1;
     perim: number;
     minX: number;
     maxX: number;
     minY: number;
     maxY: number;
+}
+
+interface LayerGeometry {
+    /** Indre kaviteter (innenfor innerste veggløkke) som kan inneholde infill. */
+    regions: InteriorRegion[];
+    /** Ytterste solide konturer på laget (brukes for å måle vertikal skalltykkelse mot lag over). */
+    outerShells: InteriorRegion[];
 }
 
 function pointInPolygon2D(px: number, py: number, poly: Pt2[]): boolean {
@@ -70,8 +83,15 @@ function pointInRegion(px: number, py: number, reg: InteriorRegion): boolean {
     return true;
 }
 
-function extractInteriorRegions(paths: Float32Array | undefined, lineWidthMm: number): InteriorRegion[] {
-    if (!paths || paths.length < 8) return [];
+function pointInAnyRegion(px: number, py: number, regions: InteriorRegion[]): boolean {
+    for (const reg of regions) {
+        if (pointInRegion(px, py, reg)) return true;
+    }
+    return false;
+}
+
+function extractLayerGeometry(paths: Float32Array | undefined): LayerGeometry {
+    if (!paths || paths.length < 8) return { regions: [], outerShells: [] };
 
     const wallLoops: Pt2[][] = [];
     let curLoop: Pt2[] = [];
@@ -124,12 +144,23 @@ function extractInteriorRegions(paths: Float32Array | undefined, lineWidthMm: nu
                     perim += Math.hypot(pts[k + 1][0] - x, pts[k + 1][1] - y);
                 }
             }
-            return { pts, area: Math.abs(area2) / 2, perim, minX, maxX, minY, maxY };
+            const signedArea = area2 / 2;
+            return {
+                pts,
+                area: Math.abs(signedArea),
+                signedArea,
+                sign: (signedArea >= 0 ? 1 : -1) as 1 | -1,
+                perim,
+                minX,
+                maxX,
+                minY,
+                maxY,
+            };
         })
         .filter((p) => p.area > 0.5 && p.perim > 1.5)
         .sort((a, b) => b.area - a.area);
 
-    if (polyInfo.length === 0) return [];
+    if (polyInfo.length === 0) return { regions: [], outerShells: [] };
 
     const parent = new Array<number>(polyInfo.length).fill(-1);
     const isConcentricChild = new Array<boolean>(polyInfo.length).fill(false);
@@ -146,9 +177,10 @@ function extractInteriorRegions(paths: Float32Array | undefined, lineWidthMm: nu
                 pointInPolygon2D(pt[0], pt[1], polyInfo[j].pts)
             ) {
                 parent[i] = j;
-                const deltaA = polyInfo[j].area - polyInfo[i].area;
-                const approxGap = deltaA / Math.max(1, (polyInfo[j].perim + polyInfo[i].perim) / 2);
-                if (approxGap <= lineWidthMm * 2.5) {
+                // Samme omløpsretning (fortegn på signert areal) som forelderen betyr
+                // konsentrisk veggløkke; motsatt omløpsretning betyr ekte hull (eller øy i hull).
+                // Dette feiler aldri når en indre vegg går rundt et hull eller hakk i modellen.
+                if (polyInfo[i].sign === polyInfo[j].sign) {
                     isConcentricChild[i] = true;
                     hasConcentricChild[j] = true;
                 }
@@ -167,12 +199,17 @@ function extractInteriorRegions(paths: Float32Array | undefined, lineWidthMm: nu
     }
 
     const regions: InteriorRegion[] = [];
+    const outerShells: InteriorRegion[] = [];
+
     for (let i = 0; i < polyInfo.length; i++) {
-        if (contourDepth[i] % 2 === 0 && !hasConcentricChild[i]) {
-            const p = polyInfo[i];
-            // Ekte gjennomgående hull inni denne indre kaviteten har oddetallsdybde (depth + 1)
-            // og ligger inni p.pts. Vi bruker den ytterste veggløkken til hullet så vi aldri fyller over ekte hull.
+        if (contourDepth[i] % 2 !== 0) continue;
+        const p = polyInfo[i];
+
+        if (!hasConcentricChild[i]) {
+            // Indre kavitet (innenfor innerste veggløkke). Ekte gjennomgående hull inni kaviteten
+            // har dybde depth+1 og motsatt omløpsretning; vi bruker ytterste veggløkke av hullet.
             const holes: Pt2[][] = [];
+            let holeArea = 0;
             for (let h = i + 1; h < polyInfo.length; h++) {
                 if (
                     contourDepth[h] === contourDepth[i] + 1 &&
@@ -180,6 +217,7 @@ function extractInteriorRegions(paths: Float32Array | undefined, lineWidthMm: nu
                     pointInPolygon2D(polyInfo[h].pts[0][0], polyInfo[h].pts[0][1], p.pts)
                 ) {
                     holes.push(polyInfo[h].pts);
+                    holeArea += polyInfo[h].area;
                 }
             }
             const cx = (p.minX + p.maxX) / 2;
@@ -188,6 +226,37 @@ function extractInteriorRegions(paths: Float32Array | undefined, lineWidthMm: nu
                 outer: p.pts,
                 holes,
                 area: p.area,
+                netArea: Math.max(0.1, p.area - holeArea),
+                centroid: [cx, cy],
+                minX: p.minX,
+                maxX: p.maxX,
+                minY: p.minY,
+                maxY: p.maxY,
+            });
+        }
+
+        if (!isConcentricChild[i]) {
+            // Ytterste veggløkke på denne konturen (brukes til å måle vertikal skalltykkelse mot lag over).
+            // For hullets faktiske åpning (luft) bruker vi den innerste hull-løkken (!hasConcentricChild).
+            const airHoles: Pt2[][] = [];
+            let holeArea = 0;
+            for (let h = i + 1; h < polyInfo.length; h++) {
+                if (
+                    contourDepth[h] === contourDepth[i] + 1 &&
+                    !hasConcentricChild[h] &&
+                    pointInPolygon2D(polyInfo[h].pts[0][0], polyInfo[h].pts[0][1], p.pts)
+                ) {
+                    airHoles.push(polyInfo[h].pts);
+                    holeArea += polyInfo[h].area;
+                }
+            }
+            const cx = (p.minX + p.maxX) / 2;
+            const cy = (p.minY + p.maxY) / 2;
+            outerShells.push({
+                outer: p.pts,
+                holes: airHoles,
+                area: p.area,
+                netArea: Math.max(0.1, p.area - holeArea),
                 centroid: [cx, cy],
                 minX: p.minX,
                 maxX: p.maxX,
@@ -197,7 +266,69 @@ function extractInteriorRegions(paths: Float32Array | undefined, lineWidthMm: nu
         }
     }
 
-    return regions;
+    return { regions, outerShells };
+}
+
+interface VerticalExposure {
+    exposedPerimFraction: number;
+    uncoveredAreaFraction: number;
+}
+
+/**
+ * Måler hvor stor andel av en indre kavitet `reg` som IKKE er dekket av modellens
+ * solide ytterkonturer `upperOuterShells` ved `z + minVerticalShellMm`.
+ * På loddrette vegger og bratte skråflater er begge tallene 0; på slake kule-/kuppelskuldre
+ * blir ytterkanten (og mot toppen hele kaviteten) udekket.
+ */
+function measureVerticalExposure(
+    reg: InteriorRegion,
+    upperOuterShells: InteriorRegion[],
+): VerticalExposure {
+    if (upperOuterShells.length === 0) {
+        return { exposedPerimFraction: 1, uncoveredAreaFraction: 1 };
+    }
+
+    // 1. Sjekk punkter langs omkretsen av reg.outer (med ca. 1,5 mm mellomrom)
+    let perimTotal = 0;
+    let perimExposed = 0;
+    let accum = 0;
+    const pts = reg.outer;
+    for (let k = 0; k < pts.length; k++) {
+        const a = pts[k];
+        const b = pts[(k + 1) % pts.length];
+        const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (k === 0 || accum >= 1.5) {
+            perimTotal += 1;
+            if (!pointInAnyRegion(a[0], a[1], upperOuterShells)) {
+                perimExposed += 1;
+            }
+            accum = 0;
+        }
+        accum += segLen;
+    }
+
+    // 2. Sjekk et jevnt rutenett inni reg (opptil ~8x8 punkter)
+    const spanX = Math.max(0.5, reg.maxX - reg.minX);
+    const spanY = Math.max(0.5, reg.maxY - reg.minY);
+    const stepsX = Math.max(3, Math.min(9, Math.ceil(spanX / 2.5)));
+    const stepsY = Math.max(3, Math.min(9, Math.ceil(spanY / 2.5)));
+    let areaTotal = 0;
+    let areaExposed = 0;
+    for (let ix = 0; ix < stepsX; ix++) {
+        const px = reg.minX + ((ix + 0.5) / stepsX) * spanX;
+        for (let iy = 0; iy < stepsY; iy++) {
+            const py = reg.minY + ((iy + 0.5) / stepsY) * spanY;
+            if (!pointInRegion(px, py, reg)) continue;
+            areaTotal += 1;
+            if (!pointInAnyRegion(px, py, upperOuterShells)) {
+                areaExposed += 1;
+            }
+        }
+    }
+
+    const exposedPerimFraction = perimTotal > 0 ? perimExposed / perimTotal : 0;
+    const uncoveredAreaFraction = areaTotal > 0 ? areaExposed / areaTotal : exposedPerimFraction;
+    return { exposedPerimFraction, uncoveredAreaFraction };
 }
 
 interface RegionFillStats {
@@ -233,15 +364,64 @@ function measureRegionFill(paths: Float32Array | undefined, reg: InteriorRegion)
     return { sparseLen, solidLen, solidSegs };
 }
 
+function scanlineIntervals(polys: Pt2[][], y: number): Array<[number, number]> {
+    const xs: number[] = [];
+    for (const poly of polys) {
+        for (let i = 0; i < poly.length; i++) {
+            const a = poly[i];
+            const b = poly[(i + 1) % poly.length];
+            const y0 = a[1];
+            const y1 = b[1];
+            if ((y0 <= y && y1 > y) || (y1 <= y && y0 > y)) {
+                const t = (y - y0) / (y1 - y0);
+                xs.push(a[0] + t * (b[0] - a[0]));
+            }
+        }
+    }
+    if (xs.length < 2) return [];
+    xs.sort((a, b) => a - b);
+    const out: Array<[number, number]> = [];
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+        if (xs[k + 1] > xs[k]) out.push([xs[k], xs[k + 1]]);
+    }
+    return out;
+}
+
+function subtractIntervals(
+    base: Array<[number, number]>,
+    cut: Array<[number, number]>,
+): Array<[number, number]> {
+    if (cut.length === 0) return base;
+    let cur = base;
+    for (const [c0, c1] of cut) {
+        const next: Array<[number, number]> = [];
+        for (const [a, b] of cur) {
+            if (c1 <= a || c0 >= b) {
+                next.push([a, b]);
+            } else {
+                if (c0 > a) next.push([a, c0]);
+                if (c1 < b) next.push([c1, b]);
+            }
+        }
+        cur = next;
+        if (cur.length === 0) break;
+    }
+    return cur;
+}
+
 /**
  * Genererer sammenhengende, rettlinjede vegg-til-vegg bro-/topplagslinjer (i `angleDeg` grader)
  * for en indre kavitet `reg`, med respekt for eventuelle ekte hull (`reg.holes`).
+ * Når `excludeShells` er angitt, trekkes områder som er dypt dekket av lag over fra
+ * (brukes for skulder-forsterkning på svært store kuler uten å fylle hele midten).
  */
 function generateRectilinearSegments(
     reg: InteriorRegion,
     spacingMm: number,
     insetMm: number,
     angleDeg: number,
+    excludeShells?: InteriorRegion[],
+    excludeShrinkMm = 0,
 ): Array<[number, number, number, number]> {
     const rad = (angleDeg * Math.PI) / 180;
     const cos = Math.cos(rad);
@@ -251,6 +431,9 @@ function generateRectilinearSegments(
     const unrot = (x: number, y: number): Pt2 => [x * cos - y * sin, x * sin + y * cos];
 
     const allPolys: Pt2[][] = [reg.outer.map(rot), ...reg.holes.map((h) => h.map(rot))];
+    const excludePolysList: Pt2[][][] = excludeShells
+        ? excludeShells.map((sh) => [sh.outer.map(rot), ...sh.holes.map((h) => h.map(rot))])
+        : [];
 
     let minY = Infinity;
     let maxY = -Infinity;
@@ -263,27 +446,31 @@ function generateRectilinearSegments(
     let flip = false;
 
     for (let y = minY + spacingMm * 0.5; y < maxY - spacingMm * 0.25; y += spacingMm) {
-        const xs: number[] = [];
-        for (const poly of allPolys) {
-            for (let i = 0; i < poly.length; i++) {
-                const a = poly[i];
-                const b = poly[(i + 1) % poly.length];
-                const y0 = a[1];
-                const y1 = b[1];
-                if ((y0 <= y && y1 > y) || (y1 <= y && y0 > y)) {
-                    const t = (y - y0) / (y1 - y0);
-                    xs.push(a[0] + t * (b[0] - a[0]));
+        const rawIntervals = scanlineIntervals(allPolys, y);
+        if (rawIntervals.length === 0) continue;
+
+        let intervals: Array<[number, number]> = [];
+        for (const [a, b] of rawIntervals) {
+            const xStart = a + insetMm;
+            const xEnd = b - insetMm;
+            if (xEnd - xStart >= 0.25) intervals.push([xStart, xEnd]);
+        }
+        if (intervals.length === 0) continue;
+
+        if (excludePolysList.length > 0) {
+            const cuts: Array<[number, number]> = [];
+            for (const exPolys of excludePolysList) {
+                for (const [u0, u1] of scanlineIntervals(exPolys, y)) {
+                    const c0 = u0 + excludeShrinkMm;
+                    const c1 = u1 - excludeShrinkMm;
+                    if (c1 > c0) cuts.push([c0, c1]);
                 }
             }
+            intervals = subtractIntervals(intervals, cuts).filter(([a, b]) => b - a >= 0.4);
         }
-        if (xs.length < 2) continue;
-        xs.sort((a, b) => a - b);
 
         const rowSegs: Array<[number, number, number, number]> = [];
-        for (let k = 0; k + 1 < xs.length; k += 2) {
-            const xStart = xs[k] + insetMm;
-            const xEnd = xs[k + 1] - insetMm;
-            if (xEnd - xStart < 0.25) continue;
+        for (const [xStart, xEnd] of intervals) {
             const p0 = unrot(xStart, y);
             const p1 = unrot(xEnd, y);
             rowSegs.push([p0[0], p0[1], p1[0], p1[1]]);
@@ -419,11 +606,16 @@ export function applyTopDomeClosure<T extends LayerLike>(
     }
 
     const lineWidth = Math.max(0.25, opts.lineWidthMm || 0.45);
+    const minVerticalShellMm = Math.max(0.6, opts.minVerticalShellMm ?? 1.4);
     const [offX, offY] = parseBedOffset(gcode);
+
+    // 0. Forhåndsekstraher indre kaviteter og ytterkonturer for alle lag
+    const layerGeoms: LayerGeometry[] = layers.map((layer) => extractLayerGeometry(layer.paths));
 
     // 1. Finn hvilke lag og indre kaviteter som trenger sammenhengende bro-/topplag
     interface PatchedLayerPlan {
-        regions: InteriorRegion[];
+        /** Regioner der gammel sparse/solid infill fjernes helt og erstattes med nytt topplag. */
+        replacedRegions: InteriorRegion[];
         allRegionsReplaced: boolean;
         isBridge: boolean;
         segments: Array<[number, number, number, number]>;
@@ -439,7 +631,7 @@ export function applyTopDomeClosure<T extends LayerLike>(
             prevReplacedRegions = [];
             continue;
         }
-        const regions = extractInteriorRegions(layer.paths, lineWidth);
+        const { regions } = layerGeoms[i];
         if (regions.length === 0) {
             prevReplacedRegions = [];
             continue;
@@ -450,7 +642,19 @@ export function applyTopDomeClosure<T extends LayerLike>(
         const rawDz = layer.z - prevZ;
         const layerHeightMm = Number.isFinite(rawDz) && rawDz > 0.02 && rawDz < 0.6 ? rawDz : 0.2;
 
+        // Finn lookahead-laget som ligger minst `minVerticalShellMm` over dette laget
+        let upperIdx = -1;
+        const targetZ = layer.z + minVerticalShellMm;
+        for (let j = i + 1; j < layers.length; j++) {
+            if (layers[j].z >= targetZ - 1e-4) {
+                upperIdx = j;
+                break;
+            }
+        }
+        const upperOuterShells = upperIdx >= 0 ? layerGeoms[upperIdx].outerShells : [];
+
         const toReplace: InteriorRegion[] = [];
+        const toReinforceShoulder: InteriorRegion[] = [];
         let layerIsBridge = false;
 
         for (const reg of regions) {
@@ -471,23 +675,44 @@ export function applyTopDomeClosure<T extends LayerLike>(
 
             // Hvis forrige lag allerede var et bro-/topplag over en krympende kuppelspiss (liten kavitet),
             // fortsett å tette helt opp til spissen uten å fylle en høy vertikal kropp med 100% solid.
-            const expectedFullLen = reg.area / Math.max(0.25, lineWidth);
+            const expectedFullLen = reg.netArea / Math.max(0.25, lineWidth);
             const isShrinkingApex =
                 Boolean(prevCoveringReg) &&
                 reg.area < (prevCoveringReg?.area ?? 0) * 0.95 &&
-                reg.area < 45;
+                reg.netArea < 60;
             const incompleteDomeContinuation =
                 isShrinkingApex && (hasSparse || stats.solidLen < expectedFullLen * 0.72);
 
-            if (hasMixedSparse || isFragmented || isFirstSolidOverSparse || incompleteDomeContinuation) {
+            // Vertikal skalltykkelse (PrusaSlicer ensure_vertical_shell_thickness):
+            // Hvis ytterkanten eller arealet til denne kaviteten har mindre enn `minVerticalShellMm`
+            // solid modell rett over seg, trenger den solid fyll / skulderstøtte.
+            const exposure = measureVerticalExposure(reg, upperOuterShells);
+            const needsVerticalShell =
+                exposure.exposedPerimFraction >= 0.12 || exposure.uncoveredAreaFraction >= 0.12;
+            const fullVerticalClosure =
+                needsVerticalShell && (exposure.uncoveredAreaFraction >= 0.45 || reg.netArea <= 180);
+
+            if (
+                hasMixedSparse ||
+                isFragmented ||
+                isFirstSolidOverSparse ||
+                incompleteDomeContinuation ||
+                fullVerticalClosure
+            ) {
                 toReplace.push(reg);
-                if (isFirstSolidOverSparse || (!coveredByPrevPatch && (hasMixedSparse || prevHadSparse))) {
+                if (
+                    isFirstSolidOverSparse ||
+                    (!coveredByPrevPatch && (hasMixedSparse || prevHadSparse || fullVerticalClosure))
+                ) {
                     layerIsBridge = true;
                 }
+            } else if (needsVerticalShell) {
+                // Svært stor kule/kuppel der bare ytre skulderring er tynn: forsterk ringen og behold sparse i midten
+                toReinforceShoulder.push(reg);
             }
         }
 
-        if (toReplace.length > 0) {
+        if (toReplace.length > 0 || toReinforceShoulder.length > 0) {
             const angle = i % 2 === 0 ? 45 : -45;
             const spacing = lineWidth * 0.96;
             // Litt overlapp (25% av linjebredde) inn i indre veggløkke for solid forankring
@@ -496,10 +721,23 @@ export function applyTopDomeClosure<T extends LayerLike>(
             for (const reg of toReplace) {
                 allSegs.push(...generateRectilinearSegments(reg, spacing, inset, angle));
             }
+            for (const reg of toReinforceShoulder) {
+                allSegs.push(
+                    ...generateRectilinearSegments(
+                        reg,
+                        spacing,
+                        inset,
+                        angle,
+                        upperOuterShells,
+                        lineWidth * 2.0,
+                    ),
+                );
+            }
             if (allSegs.length > 0) {
                 plans.set(layer.idx, {
-                    regions: toReplace,
-                    allRegionsReplaced: toReplace.length === regions.length,
+                    replacedRegions: toReplace,
+                    allRegionsReplaced:
+                        toReplace.length === regions.length && toReinforceShoulder.length === 0,
                     isBridge: layerIsBridge,
                     segments: allSegs,
                     layerHeightMm,
@@ -527,9 +765,11 @@ export function applyTopDomeClosure<T extends LayerLike>(
             const role = Math.floor(p[i + 3]) & 15;
             if (role === 2 || role === 3) {
                 if (plan.allRegionsReplaced) continue;
-                const mx = (p[i] + p[i + 4]) * 0.5;
-                const my = (p[i + 1] + p[i + 5]) * 0.5;
-                if (plan.regions.some((r) => pointInRegion(mx, my, r))) continue;
+                if (plan.replacedRegions.length > 0) {
+                    const mx = (p[i] + p[i + 4]) * 0.5;
+                    const my = (p[i + 1] + p[i + 5]) * 0.5;
+                    if (plan.replacedRegions.some((r) => pointInRegion(mx, my, r))) continue;
+                }
             }
             for (let k = 0; k < 8; k++) kept.push(p[i + k]);
         }
@@ -639,10 +879,10 @@ export function applyTopDomeClosure<T extends LayerLike>(
                 const prevY = curY;
                 curX = nx;
                 curY = ny;
-                if (em && Number(em[1]) > 0 && (xm || ym)) {
+                if (em && Number(em[1]) > 0 && (xm || ym) && plan.replacedRegions.length > 0) {
                     const mx = (prevX + nx) * 0.5 - offX;
                     const my = (prevY + ny) * 0.5 - offY;
-                    if (plan.regions.some((r) => pointInRegion(mx, my, r))) {
+                    if (plan.replacedRegions.some((r) => pointInRegion(mx, my, r))) {
                         continue;
                     }
                 }

@@ -380,6 +380,8 @@ export function computeAdaptiveLayerHeights(
     const numBins = Math.max(2, Math.ceil(height / binSize));
     const totalArea = new Float64Array(numBins);
     const weightedSlope = new Float64Array(numBins);
+    const upwardArea = new Float64Array(numBins);
+    const upwardWeightedSlope = new Float64Array(numBins);
 
     for (let i = 0; i < count; i++) {
         const base = 84 + i * 50;
@@ -420,6 +422,10 @@ export function computeAdaptiveLayerHeights(
         for (let b = b0; b <= b1; b++) {
             totalArea[b] += areaPerBin;
             weightedSlope[b] += areaPerBin * slopeStrength;
+            if (unitNz > 0.35) {
+                upwardArea[b] += areaPerBin;
+                upwardWeightedSlope[b] += areaPerBin * unitNz;
+            }
         }
     }
 
@@ -427,17 +433,21 @@ export function computeAdaptiveLayerHeights(
     raw.fill(maxH);
     for (let b = 0; b < numBins; b++) {
         if (totalArea[b] <= 1e-6) continue;
-        // Arealvektet gjennomsnittlig helning på denne Z-høyden:
-        // én liten arm/detalj på siden drar ikke hele kroppen ned i 0,12 mm,
-        // mens toppen av en kule/kuppel (der det meste av overflaten er slak) går ned til minH.
+        // Arealvektet gjennomsnittlig helning på denne Z-høyden, men uten at en vertikal
+        // finne/støtte på samme Z-høyde vanner ut toppen av en kuppel/kule opp til 0,28 mm.
         const avgSlope = weightedSlope[b] / totalArea[b];
-        if (avgSlope <= 0.35) {
+        let effectiveSlope = avgSlope;
+        if (upwardArea[b] > 0.5) {
+            const upSlope = upwardWeightedSlope[b] / upwardArea[b];
+            const upWeight = Math.min(1, Math.max(upwardArea[b] / 4.0, (upwardArea[b] / totalArea[b]) / 0.12));
+            effectiveSlope = Math.max(avgSlope, avgSlope + upWeight * (upSlope - avgSlope));
+        }
+        if (effectiveSlope <= 0.32) {
             raw[b] = maxH;
         } else {
-            const t = Math.min(1, Math.max(0, (avgSlope - 0.35) / (0.85 - 0.35)));
-            // Kvadratisk kurve: holder seg rundt 0,22–0,26 mm på vanlige kurver og går først
-            // helt ned til 0,12 mm på de slakeste toppene.
-            raw[b] = maxH - t * t * (maxH - minH);
+            const t = Math.min(1, Math.max(0, (effectiveSlope - 0.32) / (0.82 - 0.32)));
+            // Myk kurve som når minH (0,12 mm) i god tid før toppen av kuler og kupler
+            raw[b] = maxH - Math.pow(t, 1.5) * (maxH - minH);
         }
     }
 
@@ -727,11 +737,11 @@ export async function sliceInBrowser(
     const adaptiveBands = overrides.adaptiveLayerHeight
         ? computeAdaptiveLayerHeights(stlBuffer, { minHeightMm: 0.12, maxHeightMm: 0.28 })
         : [];
-    // Sørg for minst ~1,2 mm solid topptykkelse selv når adaptiv laghøyde går ned til 0,12 mm
+    // Sørg for minst ~1,4 mm solid topptykkelse selv når adaptiv laghøyde går ned til 0,12 mm
     const effectiveMinLayerHeight = overrides.adaptiveLayerHeight ? 0.12 : Math.max(0.08, overrides.layerHeightMm);
     const effectiveTopShellLayers = vaseMode
         ? 0
-        : Math.max(baseTopShellLayers, Math.ceil(1.2 / effectiveMinLayerHeight));
+        : Math.max(baseTopShellLayers, Math.ceil(1.4 / effectiveMinLayerHeight));
 
     const nozzleTemp = Number(mergedBase.nozzle_temp ?? mergedBase.nozzle_temperature ?? 215);
     const firstNozzleTemp = Number(
@@ -875,6 +885,7 @@ export async function sliceInBrowser(
         topSurfaceSpeedMmS: Number(params.top_surface_speed ?? 90) || 90,
         fanSpeedPercent: Number(params.fan_speed ?? 60) || 60,
         slowDownLayerTimeSec: Number(params.slow_down_layer_time ?? 10) || 10,
+        minVerticalShellMm: 1.4,
         vaseMode,
     });
     const gcode =
