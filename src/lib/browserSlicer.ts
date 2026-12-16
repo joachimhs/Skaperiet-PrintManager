@@ -712,6 +712,71 @@ export function cancelBrowserSlice(): void {
     }
 }
 
+/**
+ * Forskyver alle trekanter i en binær STL inn i strengt positivt X/Y-rom
+ * (`minX >= padMm`, `minY >= padMm`). Omgår en feil i `three-slicer` (0.4.5 WASM)
+ * der negative/null-kryssende koordinater kan få konturkoblingen til å skjære
+ * diagonalt tvers gjennom helt lukkede bokser/figurer.
+ */
+function shiftBinaryStlToPositiveXY(
+    stlBuffer: ArrayBuffer,
+    padMm = 5,
+): { buffer: ArrayBuffer; shiftX: number; shiftY: number } {
+    const copy = stlBuffer.slice(0);
+    if (copy.byteLength < 84) return { buffer: copy, shiftX: 0, shiftY: 0 };
+    const dv = new DataView(copy);
+    const count = dv.getUint32(80, true);
+    if (count === 0 || 84 + count * 50 > copy.byteLength) {
+        return { buffer: copy, shiftX: 0, shiftY: 0 };
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    for (let i = 0; i < count; i++) {
+        const base = 84 + i * 50;
+        for (let v = 0; v < 3; v++) {
+            const off = base + 12 + v * 12;
+            const x = dv.getFloat32(off, true);
+            const y = dv.getFloat32(off + 4, true);
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+        }
+    }
+
+    const shiftX = Number.isFinite(minX) && minX < padMm ? Math.round((padMm - minX) * 100) / 100 : 0;
+    const shiftY = Number.isFinite(minY) && minY < padMm ? Math.round((padMm - minY) * 100) / 100 : 0;
+    if (shiftX === 0 && shiftY === 0) {
+        return { buffer: copy, shiftX: 0, shiftY: 0 };
+    }
+
+    for (let i = 0; i < count; i++) {
+        const base = 84 + i * 50;
+        for (let v = 0; v < 3; v++) {
+            const off = base + 12 + v * 12;
+            dv.setFloat32(off, dv.getFloat32(off, true) + shiftX, true);
+            dv.setFloat32(off + 4, dv.getFloat32(off + 4, true) + shiftY, true);
+        }
+    }
+    return { buffer: copy, shiftX, shiftY };
+}
+
+function unshiftLayerPathsXY(layers: SlicedLayer[], shiftX: number, shiftY: number): SlicedLayer[] {
+    if (shiftX === 0 && shiftY === 0) return layers;
+    return layers.map((layer) => {
+        const p = layer.paths;
+        if (!p || p.length < 8) return layer;
+        const shifted = new Float32Array(p.length);
+        shifted.set(p);
+        for (let i = 0; i + 7 < shifted.length; i += 8) {
+            shifted[i] -= shiftX;
+            shifted[i + 1] -= shiftY;
+            shifted[i + 4] -= shiftX;
+            shifted[i + 5] -= shiftY;
+        }
+        return { ...layer, paths: shifted };
+    });
+}
+
 export async function sliceInBrowser(
     stlBuffer: ArrayBuffer,
     profile: SlicerProfile,
@@ -828,8 +893,21 @@ export async function sliceInBrowser(
         if (onKernelLoad) client.worker?.removeEventListener('message', onKernelLoad);
     };
 
-    // Send kopi slik at overføring til worker ikke tømmer originalbufferet
-    const stlCopy = stlBuffer.slice(0);
+    // Send kopi forskjøvet til strengt positivt X/Y-rom slik at overføring til worker
+    // ikke tømmer originalbufferet, og three-slicer unngår negative koordinat-feil.
+    // Vi utvider bed_width/bed_depth med 2*shift og flytter bed_origin med -2*shift,
+    // slik at G-kodens senter på byggeplaten forblir uendret og over_bed-sjekken stemmer.
+    const { buffer: stlCopy, shiftX, shiftY } = shiftBinaryStlToPositiveXY(stlBuffer, 5);
+    const baseBedWidth = Number(params.bed_width ?? 235) || 235;
+    const baseBedDepth = Number(params.bed_depth ?? 235) || 235;
+    const baseBedOriginX = Number(params.bed_origin_x ?? 0) || 0;
+    const baseBedOriginY = Number(params.bed_origin_y ?? 0) || 0;
+    if (shiftX !== 0 || shiftY !== 0) {
+        params.bed_width = baseBedWidth + 2 * shiftX;
+        params.bed_depth = baseBedDepth + 2 * shiftY;
+        params.bed_origin_x = baseBedOriginX - 2 * shiftX;
+        params.bed_origin_y = baseBedOriginY - 2 * shiftY;
+    }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const res: any = await new Promise((resolve, reject) => {
@@ -922,6 +1000,6 @@ export async function sliceInBrowser(
         filamentMm,
         filamentGrams: estimateFilamentGrams(filamentMm),
         warnings: Array.isArray(res.warnings) ? res.warnings : [],
-        layers: closed.layers,
+        layers: unshiftLayerPathsXY(closed.layers, shiftX, shiftY),
     };
 }

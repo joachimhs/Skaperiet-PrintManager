@@ -48,6 +48,7 @@ interface PolyInfo {
     signedArea: number;
     sign: 1 | -1;
     perim: number;
+    closedDist: number;
     minX: number;
     maxX: number;
     minY: number;
@@ -144,6 +145,10 @@ function extractLayerGeometry(paths: Float32Array | undefined): LayerGeometry {
                     perim += Math.hypot(pts[k + 1][0] - x, pts[k + 1][1] - y);
                 }
             }
+            const closedDist = Math.hypot(
+                pts[0][0] - pts[pts.length - 1][0],
+                pts[0][1] - pts[pts.length - 1][1],
+            );
             const signedArea = area2 / 2;
             return {
                 pts,
@@ -151,13 +156,16 @@ function extractLayerGeometry(paths: Float32Array | undefined): LayerGeometry {
                 signedArea,
                 sign: (signedArea >= 0 ? 1 : -1) as 1 | -1,
                 perim,
+                closedDist,
                 minX,
                 maxX,
                 minY,
                 maxY,
             };
         })
-        .filter((p) => p.area > 0.5 && p.perim > 1.5)
+        // Kun ekte lukkede veggløkker: Arachne lager åpne veggbuer langs tynne vegger,
+        // og en åpen bue må aldri lukkes over et hult indre rom.
+        .filter((p) => p.closedDist <= 0.5 && p.area > 0.5 && p.perim > 1.5)
         .sort((a, b) => b.area - a.area);
 
     if (polyInfo.length === 0) return { regions: [], outerShells: [] };
