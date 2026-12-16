@@ -48,7 +48,45 @@
     let scalePercent = 100;
     let baseCutMm = 0;
     let adaptiveLayerHeight = true;
+    let adaptiveMinLayerHeightMm = 0.12;
+    let adaptiveMaxLayerHeightMm = 0.28;
     let layerHeightMm = 0.2;
+
+    const ADAPTIVE_MIN_BOUND = 0.12;
+    const ADAPTIVE_MAX_BOUND = 0.28;
+    const ADAPTIVE_STEP = 0.04;
+    const ADAPTIVE_STOPS = [0.12, 0.16, 0.2, 0.24, 0.28];
+
+    $: adaptiveMinPct =
+        ((adaptiveMinLayerHeightMm - ADAPTIVE_MIN_BOUND) /
+            (ADAPTIVE_MAX_BOUND - ADAPTIVE_MIN_BOUND)) *
+        100;
+    $: adaptiveMaxPct =
+        ((adaptiveMaxLayerHeightMm - ADAPTIVE_MIN_BOUND) /
+            (ADAPTIVE_MAX_BOUND - ADAPTIVE_MIN_BOUND)) *
+        100;
+
+    function formatLayerMm(v: number): string {
+        return v.toFixed(2).replace('.', ',');
+    }
+
+    function handleAdaptiveMinInput(e: Event) {
+        const raw = Number((e.currentTarget as HTMLInputElement).value);
+        if (!Number.isFinite(raw)) return;
+        const clamped = Math.min(adaptiveMaxLayerHeightMm, Math.max(ADAPTIVE_MIN_BOUND, Math.round(raw * 100) / 100));
+        adaptiveMinLayerHeightMm = clamped;
+        (e.currentTarget as HTMLInputElement).value = String(clamped);
+        markDirty();
+    }
+
+    function handleAdaptiveMaxInput(e: Event) {
+        const raw = Number((e.currentTarget as HTMLInputElement).value);
+        if (!Number.isFinite(raw)) return;
+        const clamped = Math.max(adaptiveMinLayerHeightMm, Math.min(ADAPTIVE_MAX_BOUND, Math.round(raw * 100) / 100));
+        adaptiveMaxLayerHeightMm = clamped;
+        (e.currentTarget as HTMLInputElement).value = String(clamped);
+        markDirty();
+    }
     let infillPercent = 15;
     let infillPattern = 'adaptivecubic';
     let primeMode: PrimeMode = 'line';
@@ -797,6 +835,8 @@
                 {
                     layerHeightMm,
                     adaptiveLayerHeight,
+                    adaptiveMinLayerHeightMm,
+                    adaptiveMaxLayerHeightMm,
                     infillPercent,
                     infillPattern,
                     primeMode,
@@ -1370,7 +1410,64 @@
                         </button>
                     </div>
                     {#if adaptiveLayerHeight}
-                        <p class="hint">0,28 mm på rette vegger for fart, ned til 0,12 mm på buer og kuler</p>
+                        <div class="adaptive-range-box">
+                            <div class="adaptive-range-header">
+                                <span class="adaptive-endpoint">Nøyaktig</span>
+                                <span class="adaptive-range-value">
+                                    {#if adaptiveMinLayerHeightMm < adaptiveMaxLayerHeightMm}
+                                        {formatLayerMm(adaptiveMinLayerHeightMm)} – {formatLayerMm(adaptiveMaxLayerHeightMm)} mm
+                                    {:else}
+                                        {formatLayerMm(adaptiveMinLayerHeightMm)} mm (fast)
+                                    {/if}
+                                </span>
+                                <span class="adaptive-endpoint">Rask</span>
+                            </div>
+                            <div class="dual-range">
+                                <div class="dual-range-track"></div>
+                                <div
+                                    class="dual-range-fill"
+                                    style="left: {adaptiveMinPct}%; width: {Math.max(0, adaptiveMaxPct - adaptiveMinPct)}%;"
+                                ></div>
+                                <input
+                                    type="range"
+                                    class="dual-range-input"
+                                    class:on-top={adaptiveMinLayerHeightMm >= 0.24}
+                                    min={ADAPTIVE_MIN_BOUND}
+                                    max={ADAPTIVE_MAX_BOUND}
+                                    step={ADAPTIVE_STEP}
+                                    value={adaptiveMinLayerHeightMm}
+                                    on:input={handleAdaptiveMinInput}
+                                    aria-label="Minimum laghøyde (mm)"
+                                />
+                                <input
+                                    type="range"
+                                    class="dual-range-input"
+                                    min={ADAPTIVE_MIN_BOUND}
+                                    max={ADAPTIVE_MAX_BOUND}
+                                    step={ADAPTIVE_STEP}
+                                    value={adaptiveMaxLayerHeightMm}
+                                    on:input={handleAdaptiveMaxInput}
+                                    aria-label="Maksimum laghøyde (mm)"
+                                />
+                            </div>
+                            <div class="dual-range-ticks" aria-hidden="true">
+                                {#each ADAPTIVE_STOPS as stop}
+                                    <span
+                                        class:in-range={stop >= adaptiveMinLayerHeightMm - 1e-4 &&
+                                            stop <= adaptiveMaxLayerHeightMm + 1e-4}
+                                    >
+                                        {formatLayerMm(stop)}
+                                    </span>
+                                {/each}
+                            </div>
+                            <p class="hint">
+                                {#if adaptiveMinLayerHeightMm < adaptiveMaxLayerHeightMm}
+                                    {formatLayerMm(adaptiveMaxLayerHeightMm)} mm på rette vegger for fart, ned til {formatLayerMm(adaptiveMinLayerHeightMm)} mm på buer og kuler
+                                {:else}
+                                    Fast {formatLayerMm(adaptiveMinLayerHeightMm)} mm laghøyde på hele modellen
+                                {/if}
+                            </p>
+                        </div>
                     {:else}
                         <select
                             id="pm-layer-height"
@@ -2208,6 +2305,113 @@
         font-size: 11px;
         color: #64748b;
         line-height: 1.3;
+    }
+    .adaptive-range-box {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        margin-top: 2px;
+        padding: 7px 9px 6px;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        background: #f8fafc;
+    }
+    .adaptive-range-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+    }
+    .adaptive-endpoint {
+        font-size: 10.5px;
+        font-weight: 600;
+        color: #64748b;
+    }
+    .adaptive-range-value {
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #115e59;
+        font-variant-numeric: tabular-nums;
+    }
+    .dual-range {
+        position: relative;
+        height: 22px;
+        display: flex;
+        align-items: center;
+    }
+    .dual-range-track {
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 6px;
+        border-radius: 999px;
+        background: #cbd5e1;
+        pointer-events: none;
+    }
+    .dual-range-fill {
+        position: absolute;
+        height: 6px;
+        border-radius: 999px;
+        background: #207770;
+        pointer-events: none;
+    }
+    .dual-range-input {
+        position: absolute;
+        left: 0;
+        width: 100%;
+        height: 22px;
+        margin: 0;
+        background: transparent;
+        appearance: none;
+        -webkit-appearance: none;
+        pointer-events: none;
+        z-index: 2;
+    }
+    .dual-range-input.on-top {
+        z-index: 3;
+    }
+    .dual-range-input::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: #ffffff;
+        border: 2.5px solid #207770;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
+        cursor: pointer;
+        pointer-events: auto;
+    }
+    .dual-range-input::-webkit-slider-thumb:hover {
+        background: #f0fdfa;
+        transform: scale(1.08);
+    }
+    .dual-range-input::-moz-range-thumb {
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background: #ffffff;
+        border: 2.5px solid #207770;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
+        cursor: pointer;
+        pointer-events: auto;
+        box-sizing: border-box;
+    }
+    .dual-range-input::-moz-range-track {
+        background: transparent;
+        border: none;
+    }
+    .dual-range-ticks {
+        display: flex;
+        justify-content: space-between;
+        font-size: 10px;
+        color: #94a3b8;
+        font-variant-numeric: tabular-nums;
+        margin-top: -2px;
+    }
+    .dual-range-ticks span.in-range {
+        color: #334155;
+        font-weight: 600;
     }
     .pill-group {
         display: grid;

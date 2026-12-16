@@ -50,6 +50,8 @@ export type SupportStyle = 'grid' | 'tree';
 export interface SliceOverrides {
     layerHeightMm: number;
     adaptiveLayerHeight: boolean;
+    adaptiveMinLayerHeightMm?: number;
+    adaptiveMaxLayerHeightMm?: number;
     infillPercent: number;
     infillPattern: string;
     primeMode: PrimeMode;
@@ -734,11 +736,25 @@ export async function sliceInBrowser(
             : '';
     const useSkirt = overrides.primeMode === 'skirt';
     const vaseMode = Boolean(overrides.vaseMode);
-    const adaptiveBands = overrides.adaptiveLayerHeight
-        ? computeAdaptiveLayerHeights(stlBuffer, { minHeightMm: 0.12, maxHeightMm: 0.28 })
-        : [];
-    // Sørg for minst ~1,4 mm solid topptykkelse selv når adaptiv laghøyde går ned til 0,12 mm
-    const effectiveMinLayerHeight = overrides.adaptiveLayerHeight ? 0.12 : Math.max(0.08, overrides.layerHeightMm);
+    const adaptiveMinH = Math.max(
+        0.12,
+        Math.min(0.28, Number(overrides.adaptiveMinLayerHeightMm ?? 0.12) || 0.12),
+    );
+    const adaptiveMaxH = Math.max(
+        adaptiveMinH,
+        Math.min(0.28, Number(overrides.adaptiveMaxLayerHeightMm ?? 0.28) || 0.28),
+    );
+    const adaptiveBands =
+        overrides.adaptiveLayerHeight && adaptiveMaxH > adaptiveMinH + 1e-4
+            ? computeAdaptiveLayerHeights(stlBuffer, {
+                  minHeightMm: adaptiveMinH,
+                  maxHeightMm: adaptiveMaxH,
+              })
+            : [];
+    // Sørg for minst ~1,4 mm solid topptykkelse selv når adaptiv laghøyde går ned til laveste laghøyde
+    const effectiveMinLayerHeight = overrides.adaptiveLayerHeight
+        ? adaptiveMinH
+        : Math.max(0.08, overrides.layerHeightMm);
     const effectiveTopShellLayers = vaseMode
         ? 0
         : Math.max(baseTopShellLayers, Math.ceil(1.4 / effectiveMinLayerHeight));
@@ -764,7 +780,11 @@ export async function sliceInBrowser(
         first_layer_nozzle_temp: firstNozzleTemp,
         bed_temp: bedTemp,
         first_layer_bed_temp: firstBedTemp,
-        layer_height: overrides.adaptiveLayerHeight ? 0.2 : overrides.layerHeightMm,
+        layer_height: overrides.adaptiveLayerHeight
+            ? adaptiveBands.length >= 2
+                ? Math.round(((adaptiveMinH + adaptiveMaxH) / 2) * 100) / 100
+                : adaptiveMinH
+            : overrides.layerHeightMm,
         ...(adaptiveBands.length >= 2 ? { variable_layer_heights: adaptiveBands } : {}),
         infill_density: vaseMode ? 0 : Math.max(0, Math.min(1, overrides.infillPercent / 100)),
         sparse_infill_pattern: overrides.infillPattern || 'adaptivecubic',
