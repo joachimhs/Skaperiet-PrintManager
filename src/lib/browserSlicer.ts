@@ -3,6 +3,11 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
 import type { SlicerTuning } from '$lib/slicerTuning';
 import { applyTopDomeClosure } from '$lib/topDomeClosure';
+import {
+    buildGeometryFromParts,
+    getCombinedPartBounds,
+    type StlPart,
+} from '$lib/stlObjects';
 
 export interface SlicerProfile {
     id: string;
@@ -186,17 +191,16 @@ function clipGeometryBelowZ(source: THREE.BufferGeometry, cutZ: number): THREE.B
 }
 
 /**
- * Leser vilkårlig STL (binær eller ASCII), skalerer den, sentrerer X/Y rundt origo,
- * kutter eventuelt bunnen ved `cutBottomMm`, og legger bunnen på Z = 0 — klart både
- * for 3D-forhåndsvisning og `three-slicer`.
+ * Skalerer en Z-opp BufferGeometry, sentrerer X/Y rundt origo, kutter eventuelt bunnen
+ * ved `cutBottomMm`, og legger bunnen på Z = 0 — klart både for 3D-forhåndsvisning og `three-slicer`.
+ * Tar ikke eierskap til `sourceGeom` (kloner den).
  */
-export function prepareStlBuffer(
-    rawBuffer: ArrayBuffer,
+export function prepareGeometryForSlicing(
+    sourceGeom: THREE.BufferGeometry,
     scalePercent: number,
     cutBottomMm = 0,
 ): PreparedStl {
-    const loader = new STLLoader();
-    let geom = loader.parse(rawBuffer);
+    let geom = sourceGeom.clone();
     const factor = Math.max(0.1, Math.min(4.0, (Number(scalePercent) || 100) / 100));
     if (Math.abs(factor - 1) > 1e-4) {
         geom.scale(factor, factor, factor);
@@ -247,6 +251,82 @@ export function prepareStlBuffer(
     geom.dispose();
 
     return { buffer, previewGeometry, sizeMm };
+}
+
+/**
+ * Leser vilkårlig STL (binær eller ASCII), skalerer den, sentrerer X/Y rundt origo,
+ * kutter eventuelt bunnen ved `cutBottomMm`, og legger bunnen på Z = 0 — klart både
+ * for 3D-forhåndsvisning og `three-slicer`.
+ */
+export function prepareStlBuffer(
+    rawBuffer: ArrayBuffer,
+    scalePercent: number,
+    cutBottomMm = 0,
+): PreparedStl {
+    const loader = new STLLoader();
+    const geom = loader.parse(rawBuffer);
+    try {
+        return prepareGeometryForSlicing(geom, scalePercent, cutBottomMm);
+    } finally {
+        geom.dispose();
+    }
+}
+
+/**
+ * Bygger ferdig STL-buffer og forhåndsvisning fra de valgte (ikke-ekskluderte) delene i en STL-fil.
+ */
+export function preparePartsForSlicing(
+    parts: StlPart[],
+    excludedIds: ReadonlySet<number>,
+    scalePercent: number,
+    cutBottomMm = 0,
+): PreparedStl {
+    const geom = buildGeometryFromParts(parts, excludedIds);
+    try {
+        return prepareGeometryForSlicing(geom, scalePercent, cutBottomMm);
+    } finally {
+        geom.dispose();
+    }
+}
+
+/**
+ * Bygger én Three.js Y-opp forhåndsvisningsgeometri per STL-del, plassert i den samlede
+ * modellens sentrerte koordinatsystem slik at delene ikke flytter seg på skjermen når
+ * brukeren klikker for å fjerne eller gjenopprette enkelt-objekter.
+ */
+export function buildSeparatedPreviewGeometries(
+    parts: StlPart[],
+    scalePercent: number,
+    cutBottomMm = 0,
+): Map<number, THREE.BufferGeometry> {
+    const result = new Map<number, THREE.BufferGeometry>();
+    const totalBounds = getCombinedPartBounds(parts);
+    if (!totalBounds) return result;
+
+    const factor = Math.max(0.1, Math.min(4.0, (Number(scalePercent) || 100) / 100));
+    const cx = ((totalBounds.minX + totalBounds.maxX) / 2) * factor;
+    const cy = ((totalBounds.minY + totalBounds.maxY) / 2) * factor;
+    const minZ = totalBounds.minZ * factor;
+    const safeCut = Math.max(0, Number(cutBottomMm) || 0);
+
+    for (const part of parts) {
+        let geom = new THREE.BufferGeometry();
+        geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(part.positions), 3));
+        if (Math.abs(factor - 1) > 1e-4) {
+            geom.scale(factor, factor, factor);
+        }
+        geom.translate(-cx, -cy, -minZ);
+        if (safeCut > 0.01) {
+            const clipped = clipGeometryBelowZ(geom, safeCut);
+            geom.dispose();
+            geom = clipped;
+        }
+        geom.rotateX(-Math.PI / 2);
+        geom.computeVertexNormals();
+        result.set(part.id, geom);
+    }
+
+    return result;
 }
 
 export function estimateFilamentGrams(filamentMm: number, diameterMm = 1.75, density = 1.24): number {

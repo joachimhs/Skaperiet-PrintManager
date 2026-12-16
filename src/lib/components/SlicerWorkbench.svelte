@@ -11,6 +11,8 @@
     import PrintChecklistModal from '$lib/components/PrintChecklistModal.svelte';
     import {
         prepareStlBuffer,
+        preparePartsForSlicing,
+        buildSeparatedPreviewGeometries,
         sliceInBrowser,
         cancelBrowserSlice,
         formatPrintTime,
@@ -23,6 +25,7 @@
         type SliceOutcome,
         type PreparedStl,
     } from '$lib/browserSlicer';
+    import { splitStlIntoParts, type StlPart } from '$lib/stlObjects';
 
     import type { SlicerTuning } from '$lib/slicerTuning';
 
@@ -78,6 +81,18 @@
     let rawStlBuffer: ArrayBuffer | null = null;
     let prepared: PreparedStl | null = null;
 
+    // ── Separering av objekter i STL før slicing ─────────────────────────────
+    let stlParts: StlPart[] = [];
+    let excludedPartIds: Set<number> = new Set();
+    let separateMode = false;
+    let hoveredPartId: number | null = null;
+    let partActionHint = '';
+
+    $: hasMultipleParts = stlParts.length > 1;
+    $: removedPartCount = excludedPartIds.size;
+    $: activePartCount = Math.max(0, stlParts.length - removedPartCount);
+    $: hoveredPart = hoveredPartId !== null ? stlParts.find((p) => p.id === hoveredPartId) ?? null : null;
+
     let viewMode: 'model' | 'sliced' | 'first-layer' = 'model';
     let slicing = false;
     let slicePhase: 'load' | 'slice' = 'slice';
@@ -123,6 +138,10 @@
     let darkGrid: THREE.GridHelper | null = null;
     let layerLines: Array<THREE.LineSegments | null> = [];
     let layerTravelLines: Array<THREE.LineSegments | null> = [];
+    let partMeshes: Map<number, THREE.Mesh> = new Map();
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let pointerDownPos: { x: number; y: number } | null = null;
     let rafId: number | null = null;
     let resizeObs: ResizeObserver | null = null;
 
@@ -166,6 +185,11 @@
 
         controls = new OrbitControls(camera, renderer.domElement);
         controls.enableDamping = true;
+
+        renderer.domElement.addEventListener('pointerdown', handleCanvasPointerDown);
+        renderer.domElement.addEventListener('pointermove', handleCanvasPointerMove);
+        renderer.domElement.addEventListener('pointerup', handleCanvasPointerUp);
+        renderer.domElement.addEventListener('pointerleave', handleCanvasPointerLeave);
 
         // Lys for STL-modellen
         const amb = new THREE.AmbientLight(0xffffff, 0.75);
@@ -225,6 +249,7 @@
 
     function disposeGroup(group: THREE.Group | null) {
         if (!group) return;
+        if (group === modelGroup) partMeshes.clear();
         while (group.children.length > 0) {
             const child = group.children[0] as THREE.Mesh;
             group.remove(child);
@@ -259,6 +284,9 @@
     }
 
     function selectViewMode(mode: 'model' | 'sliced' | 'first-layer') {
+        if (mode !== 'model' && separateMode) {
+            exitSeparateMode();
+        }
         viewMode = mode;
         if (mode === 'first-layer') {
             visibleLayer = 1;
@@ -283,12 +311,128 @@
             roughness: 0.45,
             metalness: 0.08,
         });
-        const mesh = new THREE.Mesh(prep.previewGeometry, mat);
+        const mesh = new THREE.Mesh(prep.previewGeometry.clone(), mat);
         modelGroup.add(mesh);
         if (shouldFrame) {
             frameBox(new THREE.Box3().setFromObject(mesh));
             hasFramedModel = true;
         }
+    }
+
+    function updatePartMeshMaterials() {
+        for (const part of stlParts) {
+            const mesh = partMeshes.get(part.id);
+            if (!mesh) continue;
+            const mat = mesh.material as THREE.MeshStandardMaterial;
+            const isExcluded = excludedPartIds.has(part.id);
+            const isHovered = hoveredPartId === part.id;
+            if (isExcluded) {
+                mat.color.setHex(0x94a3b8);
+                mat.transparent = true;
+                mat.opacity = isHovered ? 0.36 : 0.16;
+                mat.depthWrite = false;
+                mat.emissive.setHex(isHovered ? 0x334155 : 0x000000);
+                mat.emissiveIntensity = isHovered ? 0.25 : 0;
+            } else {
+                mat.color.setHex(part.colorHex);
+                mat.transparent = false;
+                mat.opacity = 1;
+                mat.depthWrite = true;
+                mat.emissive.setHex(isHovered ? part.colorHex : 0x000000);
+                mat.emissiveIntensity = isHovered ? 0.35 : 0;
+            }
+            mat.needsUpdate = true;
+        }
+    }
+
+    function renderSeparatedParts(shouldFrame = false) {
+        disposeGroup(modelGroup);
+        if (!modelGroup || stlParts.length === 0) return;
+
+        const geoms = buildSeparatedPreviewGeometries(stlParts, scalePercent, baseCutMm);
+        const totalBox = new THREE.Box3();
+        for (const part of stlParts) {
+            const geom = geoms.get(part.id);
+            if (!geom) continue;
+            const posAttr = geom.getAttribute('position');
+            if (!posAttr || posAttr.count < 3) {
+                geom.dispose();
+                continue;
+            }
+            const mat = new THREE.MeshStandardMaterial({
+                color: part.colorHex,
+                roughness: 0.45,
+                metalness: 0.08,
+            });
+            const mesh = new THREE.Mesh(geom, mat);
+            mesh.userData.partId = part.id;
+            modelGroup.add(mesh);
+            partMeshes.set(part.id, mesh);
+            totalBox.expandByObject(mesh);
+        }
+
+        updatePartMeshMaterials();
+        if (shouldFrame && !totalBox.isEmpty()) {
+            frameBox(totalBox);
+            hasFramedModel = true;
+        }
+    }
+
+    function pickPartIdAtEvent(ev: PointerEvent): number | null {
+        if (!separateMode || viewMode !== 'model' || !renderer || !camera || partMeshes.size === 0) {
+            return null;
+        }
+        const rect = renderer.domElement.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointerNdc, camera);
+        const hits = raycaster.intersectObjects(Array.from(partMeshes.values()), false);
+        if (hits.length === 0) return null;
+        const partId = hits[0].object.userData?.partId;
+        return typeof partId === 'number' ? partId : null;
+    }
+
+    function handleCanvasPointerDown(ev: PointerEvent) {
+        if (ev.button !== 0 || !separateMode || viewMode !== 'model') return;
+        pointerDownPos = { x: ev.clientX, y: ev.clientY };
+    }
+
+    function handleCanvasPointerMove(ev: PointerEvent) {
+        if (!separateMode || viewMode !== 'model') {
+            if (hoveredPartId !== null) hoveredPartId = null;
+            if (renderer && renderer.domElement.style.cursor) renderer.domElement.style.cursor = '';
+            return;
+        }
+        const picked = pickPartIdAtEvent(ev);
+        if (picked !== hoveredPartId) hoveredPartId = picked;
+        if (renderer) renderer.domElement.style.cursor = picked !== null ? 'pointer' : '';
+    }
+
+    function handleCanvasPointerUp(ev: PointerEvent) {
+        if (!pointerDownPos || ev.button !== 0) {
+            pointerDownPos = null;
+            return;
+        }
+        const dist = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
+        pointerDownPos = null;
+        if (dist < 6 && separateMode && viewMode === 'model') {
+            const picked = pickPartIdAtEvent(ev);
+            if (picked !== null) togglePartExcluded(picked);
+        }
+    }
+
+    function handleCanvasPointerLeave() {
+        pointerDownPos = null;
+        if (hoveredPartId !== null) hoveredPartId = null;
+        if (renderer && renderer.domElement.style.cursor) renderer.domElement.style.cursor = '';
+    }
+
+    $: if (separateMode && partMeshes.size > 0) {
+        // Reager på endringer i valgte objekter og hover
+        excludedPartIds;
+        hoveredPartId;
+        updatePartMeshMaterials();
     }
 
     function renderSlicedLayers(outcome: SliceOutcome, shouldFrame = false) {
@@ -431,6 +575,11 @@
     async function loadStlArrayBuffer(name: string, buf: ArrayBuffer) {
         fileName = name;
         rawStlBuffer = buf;
+        stlParts = splitStlIntoParts(buf);
+        excludedPartIds = new Set();
+        separateMode = false;
+        hoveredPartId = null;
+        partActionHint = '';
         scalePercent = 100;
         baseCutMm = 0;
         colorChangeLayers = [];
@@ -449,8 +598,86 @@
 
     function rebuildPrepared(shouldFrame = false) {
         if (!rawStlBuffer) return;
-        prepared = prepareStlBuffer(rawStlBuffer, scalePercent, baseCutMm);
-        renderModelMesh(prepared, shouldFrame);
+        const prevGeometry = prepared?.previewGeometry;
+        if (stlParts.length > 0 && excludedPartIds.size > 0) {
+            prepared = preparePartsForSlicing(stlParts, excludedPartIds, scalePercent, baseCutMm);
+        } else {
+            prepared = prepareStlBuffer(rawStlBuffer, scalePercent, baseCutMm);
+        }
+        prevGeometry?.dispose();
+
+        if (separateMode && hasMultipleParts) {
+            renderSeparatedParts(shouldFrame);
+        } else {
+            renderModelMesh(prepared, shouldFrame);
+        }
+    }
+
+    function enterSeparateMode() {
+        if (!hasMultipleParts) return;
+        if (slicing) {
+            cancelBrowserSlice();
+            slicing = false;
+        }
+        separateMode = true;
+        viewMode = 'model';
+        partActionHint = '';
+        renderSeparatedParts(false);
+    }
+
+    function exitSeparateMode() {
+        separateMode = false;
+        hoveredPartId = null;
+        partActionHint = '';
+        if (renderer) renderer.domElement.style.cursor = '';
+        if (prepared) renderModelMesh(prepared, false);
+    }
+
+    function toggleSeparateMode() {
+        if (separateMode) exitSeparateMode();
+        else enterSeparateMode();
+    }
+
+    function togglePartExcluded(partId: number) {
+        partActionHint = '';
+        const next = new Set(excludedPartIds);
+        if (next.has(partId)) {
+            next.delete(partId);
+        } else {
+            if (stlParts.length - next.size <= 1) {
+                partActionHint = 'Minst ett objekt må være igjen i utskriften.';
+                return;
+            }
+            next.add(partId);
+        }
+        excludedPartIds = next;
+        baseCutMm = 0;
+        colorChangeLayers = [];
+        rebuildPrepared(false);
+        if (sliceResult) sliceDirty = true;
+    }
+
+    function restoreAllParts() {
+        if (excludedPartIds.size === 0) return;
+        excludedPartIds = new Set();
+        partActionHint = '';
+        baseCutMm = 0;
+        colorChangeLayers = [];
+        rebuildPrepared(false);
+        if (sliceResult) sliceDirty = true;
+    }
+
+    async function sliceSelectedParts() {
+        exitSeparateMode();
+        await runSlice();
+    }
+
+    function formatScaledPartSize(part: StlPart): string {
+        const f = (Number(scalePercent) || 100) / 100;
+        const x = Math.round(part.sizeMm[0] * f);
+        const y = Math.round(part.sizeMm[1] * f);
+        const z = Math.round(part.sizeMm[2] * f);
+        return `${x}×${y}×${z} mm`;
     }
 
     function handleScaleInput() {
@@ -556,6 +783,7 @@
 
     async function runSlice() {
         if (!prepared || !baseProfile || slicing) return;
+        if (separateMode) exitSeparateMode();
         slicing = true;
         sliceError = '';
         sendFeedback = null;
@@ -714,6 +942,13 @@
         if (slicing) cancelBrowserSlice();
         if (rafId !== null) cancelAnimationFrame(rafId);
         resizeObs?.disconnect();
+        if (renderer?.domElement) {
+            renderer.domElement.removeEventListener('pointerdown', handleCanvasPointerDown);
+            renderer.domElement.removeEventListener('pointermove', handleCanvasPointerMove);
+            renderer.domElement.removeEventListener('pointerup', handleCanvasPointerUp);
+            renderer.domElement.removeEventListener('pointerleave', handleCanvasPointerLeave);
+        }
+        prepared?.previewGeometry?.dispose();
         disposeGroup(modelGroup);
         disposeGroup(layersGroup);
         controls?.dispose();
@@ -786,6 +1021,9 @@
                         {#if prepared}
                             <span class="dims">
                                 {prepared.sizeMm[0]} × {prepared.sizeMm[1]} × {prepared.sizeMm[2]} mm
+                                {#if removedPartCount > 0}
+                                    · <strong class="parts-subset-note">{activePartCount} av {stlParts.length} objekter</strong>
+                                {/if}
                             </span>
                         {/if}
                     </div>
@@ -824,6 +1062,24 @@
                     </div>
 
                     <div class="toolbar-right">
+                        {#if hasMultipleParts}
+                            <button
+                                type="button"
+                                class="btn-separate"
+                                class:active={separateMode}
+                                on:click={toggleSeparateMode}
+                                title="Separer STL-filen i enkelt-objekter så du kan fjerne deler før slicing"
+                            >
+                                🧩
+                                {#if separateMode}
+                                    Ferdig
+                                {:else if removedPartCount > 0}
+                                    Objekter ({activePartCount}/{stlParts.length})
+                                {:else}
+                                    Separer ({stlParts.length})
+                                {/if}
+                            </button>
+                        {/if}
                         <button type="button" class="btn-ghost" on:click={() => fileInput.click()}>
                             Bytt fil
                         </button>
@@ -854,6 +1110,14 @@
                         <div class="first-layer-banner">
                             <strong>1. lag på byggeplaten (sett ovenfra)</strong> — ser bunnen liten ut? Skru på Brim eller velg et høyere lag og trykk «Start å print fra dette laget».
                         </div>
+                    {:else if separateMode && viewMode === 'model' && !slicing}
+                        <div class="separate-banner">
+                            {#if hoveredPart}
+                                <strong>{hoveredPart.label}</strong> ({formatScaledPartSize(hoveredPart)}) — klikk for å {excludedPartIds.has(hoveredPart.id) ? 'gjenopprette' : 'fjerne'}
+                            {:else}
+                                <strong>Separer objekter</strong> — klikk på et objekt i 3D eller i listen under for å fjerne det før slicing.
+                            {/if}
+                        </div>
                     {/if}
                     {#if slicing}
                         <div class="canvas-overlay">
@@ -870,7 +1134,57 @@
                     {/if}
                 </div>
 
-                {#if sliceResult && (viewMode === 'sliced' || viewMode === 'first-layer') && sliceResult.layers.length > 0}
+                {#if separateMode && viewMode === 'model' && hasMultipleParts}
+                    <div class="parts-bar">
+                        <div class="parts-bar-header">
+                            <div class="parts-summary">
+                                <strong>{activePartCount} av {stlParts.length} objekter</strong> inkludert i printet
+                                {#if partActionHint}
+                                    <span class="parts-hint">{partActionHint}</span>
+                                {/if}
+                            </div>
+                            <div class="parts-actions">
+                                {#if removedPartCount > 0}
+                                    <button type="button" class="btn-reset-cut" on:click={restoreAllParts}>
+                                        Gjenopprett alle
+                                    </button>
+                                {/if}
+                                <button
+                                    type="button"
+                                    class="btn-slice-selected"
+                                    disabled={slicing || activePartCount === 0}
+                                    on:click={sliceSelectedParts}
+                                >
+                                    ▶ Slice valgte ({activePartCount})
+                                </button>
+                            </div>
+                        </div>
+                        <div class="parts-list">
+                            {#each stlParts as part (part.id)}
+                                {@const isRemoved = excludedPartIds.has(part.id)}
+                                <button
+                                    type="button"
+                                    class="part-chip"
+                                    class:removed={isRemoved}
+                                    class:hovered={hoveredPartId === part.id}
+                                    on:click={() => togglePartExcluded(part.id)}
+                                    on:mouseenter={() => (hoveredPartId = part.id)}
+                                    on:mouseleave={() => {
+                                        if (hoveredPartId === part.id) hoveredPartId = null;
+                                    }}
+                                    title={isRemoved
+                                        ? `Klikk for å ta med ${part.label} igjen`
+                                        : `Klikk for å fjerne ${part.label} fra printet`}
+                                >
+                                    <span class="part-swatch" style:background={isRemoved ? '#94a3b8' : part.colorCss}></span>
+                                    <span class="part-name">{part.label}</span>
+                                    <span class="part-size">{formatScaledPartSize(part)}</span>
+                                    <span class="part-toggle-icon" aria-hidden="true">{isRemoved ? '↩' : '✕'}</span>
+                                </button>
+                            {/each}
+                        </div>
+                    </div>
+                {:else if sliceResult && (viewMode === 'sliced' || viewMode === 'first-layer') && sliceResult.layers.length > 0}
                     <div class="layer-bar">
                         <div class="layer-controls">
                             <button
@@ -1473,6 +1787,147 @@
     }
     .btn-ghost:hover {
         background: #f1f5f9;
+    }
+    .btn-separate {
+        padding: 6px 10px;
+        border: 1px solid #0d9488;
+        background: #f0fdfa;
+        border-radius: 8px;
+        font-size: 12.5px;
+        font-weight: 700;
+        color: #115e59;
+        cursor: pointer;
+    }
+    .btn-separate:hover {
+        background: #ccfbf1;
+    }
+    .btn-separate.active {
+        background: #207770;
+        border-color: #207770;
+        color: #ffffff;
+    }
+    .parts-subset-note {
+        color: #0f766e;
+    }
+    .separate-banner {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        right: 8px;
+        z-index: 2;
+        padding: 6px 10px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.92);
+        border: 1px solid #99f6e4;
+        color: #134e4a;
+        font-size: 12px;
+        line-height: 1.35;
+        pointer-events: none;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+    }
+    .parts-bar {
+        background: #ffffff;
+        border-top: 1px solid #e2e8f0;
+        padding: 8px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+    }
+    .parts-bar-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+    .parts-summary {
+        font-size: 12.5px;
+        color: #334155;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+    }
+    .parts-hint {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #b45309;
+        background: #fef3c7;
+        padding: 2px 7px;
+        border-radius: 999px;
+    }
+    .parts-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+    .btn-slice-selected {
+        padding: 5px 11px;
+        border: none;
+        border-radius: 7px;
+        background: #207770;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+    }
+    .btn-slice-selected:hover:not(:disabled) {
+        background: #115e59;
+    }
+    .btn-slice-selected:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+    }
+    .parts-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-height: 92px;
+        overflow-y: auto;
+    }
+    .part-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 8px;
+        border-radius: 999px;
+        border: 1px solid #cbd5e1;
+        background: #f8fafc;
+        color: #0f172a;
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: border-color 0.12s, background 0.12s, opacity 0.12s;
+    }
+    .part-chip:hover,
+    .part-chip.hovered {
+        border-color: #207770;
+        background: #f0fdfa;
+    }
+    .part-chip.removed {
+        background: #f1f5f9;
+        border-style: dashed;
+        color: #64748b;
+        opacity: 0.78;
+    }
+    .part-chip.removed .part-name {
+        text-decoration: line-through;
+    }
+    .part-swatch {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        flex-shrink: 0;
+    }
+    .part-size {
+        font-weight: 400;
+        font-size: 10.5px;
+        color: #64748b;
+    }
+    .part-toggle-icon {
+        font-size: 11px;
+        color: #475569;
+        margin-left: 1px;
     }
     .canvas-wrap {
         position: relative;
